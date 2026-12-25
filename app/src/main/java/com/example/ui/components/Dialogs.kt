@@ -1,19 +1,25 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -21,18 +27,25 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.model.ExtraAssessmentEntity
+import com.example.data.model.ExtraCategory
+import com.example.data.model.ExtraUrgency
 import com.example.data.model.LedgerCategory
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.LedgerType
 import com.example.data.model.PaymentMethod
+import com.example.data.model.ResidentColorPalette
 import com.example.data.model.ResidentEntity
 import com.example.data.model.ResidentType
 import com.example.util.Formatters
@@ -54,11 +67,12 @@ fun AddEditResidentDialog(
         residentType: ResidentType,
         monthlyFee: Double,
         moveInDate: String,
-        notes: String
+        notes: String,
+        colorTagHex: String
     ) -> Unit
 ) {
     var apt by remember { mutableStateOf(existing?.apartmentNumber ?: "") }
-    var building by remember { mutableStateOf(existing?.building ?: "Bât. A") }
+    var building by remember { mutableStateOf(existing?.building ?: "Bloc A") }
     var floorText by remember { mutableStateOf(existing?.floor?.toString() ?: "1") }
     var fullName by remember { mutableStateOf(existing?.fullName ?: "") }
     var phone by remember { mutableStateOf(existing?.phone ?: "") }
@@ -69,6 +83,7 @@ fun AddEditResidentDialog(
     var feeText by remember { mutableStateOf((existing?.monthlyFee ?: defaultMonthlyFee).toString().removeSuffix(".0")) }
     var moveInDate by remember { mutableStateOf(existing?.moveInDate ?: "2026-01-01") }
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
+    var colorTagHex by remember { mutableStateOf(existing?.colorTagHex ?: ResidentColorPalette.options.first().hex) }
     var showError by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -107,9 +122,10 @@ fun AddEditResidentDialog(
                     OutlinedTextField(
                         value = building,
                         onValueChange = { building = it },
-                        label = { Text("Bâtiment") },
+                        label = { Text("Bloc") },
+                        placeholder = { Text("Bloc A") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).testTag("resident_block_input")
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -130,6 +146,15 @@ fun AddEditResidentDialog(
                         modifier = Modifier.weight(1.3f).testTag("resident_fee_input")
                     )
                 }
+                Text(
+                    text = "Code couleur : ${ResidentColorPalette.labelFor(colorTagHex)}",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                ColorTagPicker(
+                    selectedHex = colorTagHex,
+                    onSelect = { colorTagHex = it },
+                    modifier = Modifier.testTag("resident_color_picker")
+                )
                 Text("Statut d'occupation", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ResidentType.entries.forEach { type ->
@@ -181,7 +206,7 @@ fun AddEditResidentDialog(
                         val fee = feeText.toDoubleOrNull() ?: defaultMonthlyFee
                         onSave(
                             apt, building, floorText.toIntOrNull() ?: 0, fullName,
-                            phone, email, residentType, fee, moveInDate, notes
+                            phone, email, residentType, fee, moveInDate, notes, colorTagHex
                         )
                     }
                 },
@@ -190,9 +215,351 @@ fun AddEditResidentDialog(
                 Text("Enregistrer")
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Annuler") }
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
+    )
+}
+
+@Composable
+fun AddExtraAssessmentDialog(
+    residents: List<ResidentEntity>,
+    availableBuildings: List<String>,
+    currency: String,
+    onDismiss: () -> Unit,
+    onSave: (
+        title: String,
+        category: ExtraCategory,
+        urgency: ExtraUrgency,
+        description: String,
+        totalTargetAmount: Double,
+        perResidentAmount: Double,
+        targetScope: String,
+        participantIdsCsv: String
+    ) -> Unit
+) {
+    var category by remember { mutableStateOf(ExtraCategory.CITERNE_EAU) }
+    var urgency by remember { mutableStateOf(ExtraUrgency.URGENT) }
+    var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var splitModeTotal by remember { mutableStateOf(true) } // true = diviser total, false = montant fixe / voisin
+    var amountText by remember { mutableStateOf("") }
+    var targetScope by remember { mutableStateOf("TOUS") } // "TOUS", bloc name, or "SELECTION"
+    val selectedIds = remember { mutableStateListOf<String>().apply { addAll(residents.map { it.syncId }) } }
+    var showError by remember { mutableStateOf(false) }
+
+    val activeParticipants = remember(targetScope, selectedIds.size, residents) {
+        when (targetScope) {
+            "TOUS" -> residents
+            "SELECTION" -> residents.filter { it.syncId in selectedIds }
+            else -> residents.filter { it.building == targetScope }
         }
+    }
+    val enteredAmount = amountText.toDoubleOrNull() ?: 0.0
+    val computedTotal = if (splitModeTotal) enteredAmount else enteredAmount * activeParticipants.size
+    val computedPerRes = if (splitModeTotal) {
+        if (activeParticipants.isNotEmpty()) enteredAmount / activeParticipants.size else 0.0
+    } else enteredAmount
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text("Nouvelle dépense hors mensualité", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Urgence, citerne d'eau, réparation…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Type d'intervention", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ExtraCategory.entries.forEach { cat ->
+                        FilterChip(
+                            selected = category == cat,
+                            onClick = {
+                                category = cat
+                                if (title.isBlank()) title = cat.labelFr
+                            },
+                            label = { Text("${cat.emoji} ${cat.labelFr}") }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it; showError = false },
+                    label = { Text("Intitulé *") },
+                    placeholder = { Text("Ex : Citerne d'eau 10 000L") },
+                    singleLine = true,
+                    isError = showError && title.isBlank(),
+                    modifier = Modifier.fillMaxWidth().testTag("extra_title_input")
+                )
+                Text("Priorité", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(ExtraUrgency.URGENT, ExtraUrgency.PLANIFIE).forEach { u ->
+                        FilterChip(
+                            selected = urgency == u,
+                            onClick = { urgency = u },
+                            label = { Text(u.labelFr) }
+                        )
+                    }
+                }
+                Text("Mode de calcul des cotisations", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = splitModeTotal,
+                        onClick = { splitModeTotal = true },
+                        label = { Text("Partager un total") }
+                    )
+                    FilterChip(
+                        selected = !splitModeTotal,
+                        onClick = { splitModeTotal = false },
+                        label = { Text("Fixe / voisin") }
+                    )
+                }
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it.replace(',', '.'); showError = false },
+                    label = {
+                        Text(if (splitModeTotal) "Budget total à réunir ($currency) *" else "Quote-part par voisin ($currency) *")
+                    },
+                    supportingText = {
+                        if (enteredAmount > 0 && activeParticipants.isNotEmpty()) {
+                            Text(
+                                "${activeParticipants.size} voisin(s) · ${Formatters.money(computedPerRes, currency)} / voisin · Total ${Formatters.money(computedTotal, currency)}"
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    isError = showError && enteredAmount <= 0,
+                    modifier = Modifier.fillMaxWidth().testTag("extra_amount_input")
+                )
+                Text("Voisins concernés", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = targetScope == "TOUS",
+                        onClick = { targetScope = "TOUS" },
+                        label = { Text("Tous (${residents.size})") }
+                    )
+                    availableBuildings.forEach { bloc ->
+                        val count = residents.count { it.building == bloc }
+                        FilterChip(
+                            selected = targetScope == bloc,
+                            onClick = { targetScope = bloc },
+                            label = { Text("$bloc ($count)") }
+                        )
+                    }
+                    FilterChip(
+                        selected = targetScope == "SELECTION",
+                        onClick = { targetScope = "SELECTION" },
+                        label = { Text("Choix manuel") }
+                    )
+                }
+                if (targetScope == "SELECTION") {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        residents.forEach { r ->
+                            val checked = r.syncId in selectedIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (checked) selectedIds.remove(r.syncId) else selectedIds.add(r.syncId)
+                                    }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = {
+                                        if (it) {
+                                            if (r.syncId !in selectedIds) selectedIds.add(r.syncId)
+                                        } else {
+                                            selectedIds.remove(r.syncId)
+                                        }
+                                    }
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(parseNeighborColor(r.colorTagHex))
+                                )
+                                Text(
+                                    text = "  ${r.apartmentNumber} · ${r.fullName}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Détails (fournisseur, motif…)") },
+                    maxLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (title.isBlank() || enteredAmount <= 0.0 || activeParticipants.isEmpty()) {
+                        showError = true
+                    } else {
+                        val csv = if (targetScope == "TOUS") "" else activeParticipants.joinToString(",") { it.syncId }
+                        onSave(title, category, urgency, description, computedTotal, computedPerRes, targetScope, csv)
+                    }
+                },
+                modifier = Modifier.testTag("save_extra_button")
+            ) {
+                Text("Créer la collecte")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
+    )
+}
+
+@Composable
+fun RecordExtraContributionDialog(
+    assessmentTitle: String,
+    resident: ResidentEntity,
+    expectedShare: Double,
+    remainingAmount: Double,
+    currency: String,
+    onDismiss: () -> Unit,
+    onConfirm: (amount: Double, method: PaymentMethod, notes: String) -> Unit
+) {
+    var amountText by remember {
+        mutableStateOf(
+            (if (remainingAmount > 0.01) remainingAmount else expectedShare)
+                .toString().removeSuffix(".0")
+        )
+    }
+    var method by remember { mutableStateOf(PaymentMethod.ESPECES) }
+    var notes by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text("Encaisser · Hors mensualité", style = MaterialTheme.typography.titleLarge)
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    "$assessmentTitle — ${resident.apartmentNumber} · ${resident.fullName}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it.replace(',', '.') },
+                    label = { Text("Montant versé ($currency)") },
+                    supportingText = { Text("Quote-part : ${Formatters.money(expectedShare, currency)}") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("extra_pay_amount_input")
+                )
+                Text("Mode de paiement", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PaymentMethod.entries.forEach { m ->
+                        FilterChip(selected = method == m, onClick = { method = m }, label = { Text(m.labelFr) })
+                    }
+                }
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Note (optionnel)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val amt = amountText.toDoubleOrNull() ?: 0.0
+                    if (amt > 0.0) onConfirm(amt, method, notes)
+                },
+                modifier = Modifier.testTag("confirm_extra_pay_button")
+            ) { Text("Valider") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
+    )
+}
+
+@Composable
+fun RecordExtraInvoiceDialog(
+    assessment: ExtraAssessmentEntity,
+    currency: String,
+    onDismiss: () -> Unit,
+    onConfirm: (actualCost: Double, method: PaymentMethod, supplierRef: String) -> Unit
+) {
+    var costText by remember { mutableStateOf(assessment.totalTargetAmount.toString().removeSuffix(".0")) }
+    var method by remember { mutableStateOf(PaymentMethod.ESPECES) }
+    var supplierRef by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Enregistrer la facture réelle", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Ajoute la dépense payée au fournisseur pour « ${assessment.title} » dans la comptabilité.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = costText,
+                    onValueChange = { costText = it.replace(',', '.') },
+                    label = { Text("Coût réel payé ($currency)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PaymentMethod.entries.forEach { m ->
+                        FilterChip(selected = method == m, onClick = { method = m }, label = { Text(m.labelFr) })
+                    }
+                }
+                OutlinedTextField(
+                    value = supplierRef,
+                    onValueChange = { supplierRef = it },
+                    label = { Text("N° Facture / Nom fournisseur") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val cost = costText.toDoubleOrNull() ?: 0.0
+                if (cost > 0.0) onConfirm(cost, method, supplierRef)
+            }) { Text("Comptabiliser") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
     )
 }
 
@@ -206,8 +573,9 @@ fun RecordPaymentDialog(
     onConfirm: (periodMonth: String, amount: Double, method: PaymentMethod, notes: String) -> Unit
 ) {
     val currentMonth = MonthUtils.currentMonthKey()
-    val monthOptions = remember(currentMonth) {
-        (5 downTo 0).map { MonthUtils.offsetMonth(currentMonth, -it) }
+    val currentYear = MonthUtils.parseMonthKey(currentMonth).first
+    val monthOptions = remember(currentYear) {
+        (1..12).map { m -> String.format(java.util.Locale.US, "%04d-%02d", currentYear, m) }
     }
     var selectedMonth by remember { mutableStateOf(initialMonthKey) }
     var amountText by remember {
@@ -239,7 +607,7 @@ fun RecordPaymentDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Mois concerné", style = MaterialTheme.typography.labelLarge)
+                Text("Mois concerné ($currentYear)", style = MaterialTheme.typography.labelLarge)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -279,11 +647,7 @@ fun RecordPaymentDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     PaymentMethod.entries.forEach { m ->
-                        FilterChip(
-                            selected = method == m,
-                            onClick = { method = m },
-                            label = { Text(m.labelFr) }
-                        )
+                        FilterChip(selected = method == m, onClick = { method = m }, label = { Text(m.labelFr) })
                     }
                 }
                 OutlinedTextField(
@@ -299,18 +663,12 @@ fun RecordPaymentDialog(
             Button(
                 onClick = {
                     val amount = amountText.toDoubleOrNull() ?: 0.0
-                    if (amount > 0.0) {
-                        onConfirm(selectedMonth, amount, method, notes)
-                    }
+                    if (amount > 0.0) onConfirm(selectedMonth, amount, method, notes)
                 },
                 modifier = Modifier.testTag("confirm_payment_button")
-            ) {
-                Text("Valider le reçu")
-            }
+            ) { Text("Valider le reçu") }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Annuler") }
-        }
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
     )
 }
 
@@ -330,9 +688,7 @@ fun AddEditLedgerDialog(
         receiptRef: String
     ) -> Unit
 ) {
-    var type by remember {
-        mutableStateOf(existing?.let { LedgerType.fromName(it.type) } ?: initialType)
-    }
+    var type by remember { mutableStateOf(existing?.let { LedgerType.fromName(it.type) } ?: initialType) }
     var category by remember(type) {
         val currentValid = existing?.let { LedgerCategory.fromName(it.category) }
         mutableStateOf(
@@ -343,9 +699,7 @@ fun AddEditLedgerDialog(
     var title by remember { mutableStateOf(existing?.title ?: "") }
     var description by remember { mutableStateOf(existing?.description ?: "") }
     var amountText by remember { mutableStateOf(existing?.amount?.toString()?.removeSuffix(".0") ?: "") }
-    var method by remember {
-        mutableStateOf(existing?.let { PaymentMethod.fromName(it.method) } ?: PaymentMethod.VIREMENT)
-    }
+    var method by remember { mutableStateOf(existing?.let { PaymentMethod.fromName(it.method) } ?: PaymentMethod.VIREMENT) }
     var receiptRef by remember { mutableStateOf(existing?.receiptRef ?: "") }
     var showError by remember { mutableStateOf(false) }
 
@@ -359,9 +713,7 @@ fun AddEditLedgerDialog(
         },
         text = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -369,9 +721,7 @@ fun AddEditLedgerDialog(
                         FilterChip(
                             selected = type == t,
                             onClick = { type = t },
-                            label = {
-                                Text(t.labelFr, fontWeight = FontWeight.SemiBold)
-                            },
+                            label = { Text(t.labelFr, fontWeight = FontWeight.SemiBold) },
                             modifier = Modifier.testTag("ledger_type_${t.name.lowercase()}")
                         )
                     }
@@ -382,18 +732,13 @@ fun AddEditLedgerDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     LedgerCategory.forType(type).forEach { cat ->
-                        FilterChip(
-                            selected = category == cat,
-                            onClick = { category = cat },
-                            label = { Text(cat.labelFr) }
-                        )
+                        FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat.labelFr) })
                     }
                 }
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it; showError = false },
                     label = { Text("Intitulé *") },
-                    placeholder = { Text(if (type == LedgerType.DEPENSE) "Ex: Facture électricité" else "Ex: Location parking") },
                     singleLine = true,
                     isError = showError && title.isBlank(),
                     modifier = Modifier.fillMaxWidth().testTag("ledger_title_input")
@@ -413,11 +758,7 @@ fun AddEditLedgerDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     PaymentMethod.entries.forEach { m ->
-                        FilterChip(
-                            selected = method == m,
-                            onClick = { method = m },
-                            label = { Text(m.labelFr) }
-                        )
+                        FilterChip(selected = method == m, onClick = { method = m }, label = { Text(m.labelFr) })
                     }
                 }
                 OutlinedTextField(
@@ -440,20 +781,13 @@ fun AddEditLedgerDialog(
             Button(
                 onClick = {
                     val amt = amountText.toDoubleOrNull() ?: 0.0
-                    if (title.isBlank() || amt <= 0.0) {
-                        showError = true
-                    } else {
-                        onSave(type, category, title, description, amt, method, receiptRef)
-                    }
+                    if (title.isBlank() || amt <= 0.0) showError = true
+                    else onSave(type, category, title, description, amt, method, receiptRef)
                 },
                 modifier = Modifier.testTag("save_ledger_button")
-            ) {
-                Text("Enregistrer")
-            }
+            ) { Text("Enregistrer") }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Annuler") }
-        }
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
     )
 }
 
@@ -477,12 +811,8 @@ fun ConfirmDeleteDialog(
                     contentColor = MaterialTheme.colorScheme.onError
                 ),
                 modifier = Modifier.testTag("confirm_delete_button")
-            ) {
-                Text(confirmLabel)
-            }
+            ) { Text(confirmLabel) }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Annuler") }
-        }
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
     )
 }

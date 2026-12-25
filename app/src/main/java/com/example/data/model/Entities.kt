@@ -21,6 +21,7 @@ data class ResidentEntity(
     val monthlyFee: Double = 85.0,
     val moveInDate: String = "2024-01-01",
     val notes: String = "",
+    val colorTagHex: String = "#0F5C4D",
     val updatedAt: Long = System.currentTimeMillis(),
     val isDeleted: Boolean = false,
     val originDevice: String = "SYNDIC",
@@ -67,6 +68,48 @@ data class LedgerEntryEntity(
     val receiptRef: String = "",
     val recordedByRole: String = UserRole.SYNDIC.name,
     val linkedPaymentSyncId: String? = null,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val isDeleted: Boolean = false,
+    val originDevice: String = "SYNDIC",
+    val isPendingSync: Boolean = true
+)
+
+@Entity(tableName = "extra_assessments")
+data class ExtraAssessmentEntity(
+    @PrimaryKey val syncId: String = UUID.randomUUID().toString(),
+    val title: String,
+    val category: String = ExtraCategory.CITERNE_EAU.name,
+    val urgency: String = ExtraUrgency.URGENT.name,
+    val description: String = "",
+    val totalTargetAmount: Double,
+    val perResidentAmount: Double,
+    val targetScope: String = "TOUS", // "TOUS" or specific building name or "SELECTION"
+    val participantIdsCsv: String = "", // Comma-separated resident syncIds (empty = all)
+    val expenseRecordedInLedger: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val isDeleted: Boolean = false,
+    val originDevice: String = "SYNDIC",
+    val isPendingSync: Boolean = true
+)
+
+@Entity(
+    tableName = "extra_contributions",
+    indices = [
+        Index(value = ["assessmentSyncId"]),
+        Index(value = ["residentSyncId"])
+    ]
+)
+data class ExtraContributionEntity(
+    @PrimaryKey val syncId: String = UUID.randomUUID().toString(),
+    val assessmentSyncId: String,
+    val residentSyncId: String,
+    val amountPaid: Double,
+    val paymentDate: Long = System.currentTimeMillis(),
+    val method: String = PaymentMethod.ESPECES.name,
+    val receiptRef: String,
+    val collectedByRole: String = UserRole.SYNDIC.name,
+    val notes: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
     val isDeleted: Boolean = false,
     val originDevice: String = "SYNDIC",

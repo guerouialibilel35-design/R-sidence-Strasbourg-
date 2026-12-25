@@ -5,9 +5,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddCard
+import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Search
@@ -36,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,11 +51,13 @@ import com.example.data.model.ResidentFilter
 import com.example.data.model.ResidentType
 import com.example.data.repository.ResidentMonthSummary
 import com.example.ui.SyndicUiState
+import com.example.ui.components.AnnualYearProgressStrip
 import com.example.ui.components.CompactTag
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.MonthSelectorBar
 import com.example.ui.components.StatusPill
 import com.example.ui.components.SyndicCard
+import com.example.ui.components.parseNeighborColor
 import com.example.ui.theme.LocalSyndicColors
 import com.example.ui.theme.MonoAmountStyle
 import com.example.ui.theme.MonoBadgeStyle
@@ -62,6 +68,7 @@ fun ResidentsScreen(
     state: SyndicUiState,
     onSearchChange: (String) -> Unit,
     onFilterChange: (ResidentFilter) -> Unit,
+    onBuildingFilterChange: (String?) -> Unit,
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onOpenResidentDetail: (String) -> Unit,
@@ -78,7 +85,7 @@ fun ResidentsScreen(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
@@ -89,7 +96,7 @@ fun ResidentsScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "${state.residents.size} logements suivis · Recherche par nom ou n° d'appartement",
+                        text = "${state.residents.size} logements · ${state.availableBuildings.size} bloc(s) · Suivi annuel ${state.selectedYear}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -100,10 +107,8 @@ fun ResidentsScreen(
                 OutlinedTextField(
                     value = state.searchQuery,
                     onValueChange = onSearchChange,
-                    placeholder = { Text("Rechercher (ex: Benali, A-101, B-202)…") },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.Search, contentDescription = "Rechercher")
-                    },
+                    placeholder = { Text("Rechercher (nom, A-101, Bloc B)…") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = "Rechercher") },
                     trailingIcon = {
                         if (state.searchQuery.isNotEmpty()) {
                             IconButton(
@@ -120,10 +125,42 @@ fun ResidentsScreen(
                         focusedContainerColor = MaterialTheme.colorScheme.surface,
                         unfocusedContainerColor = MaterialTheme.colorScheme.surface
                     ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("residents_search_input")
+                    modifier = Modifier.fillMaxWidth().testTag("residents_search_input")
                 )
+            }
+
+            // Filtre par bloc / bâtiment
+            if (state.availableBuildings.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = state.selectedBuilding == null,
+                            onClick = { onBuildingFilterChange(null) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Apartment, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Tous blocs") },
+                            modifier = Modifier.testTag("block_filter_all")
+                        )
+                        state.availableBuildings.forEach { bloc ->
+                            val count = state.residents.count { it.building == bloc }
+                            FilterChip(
+                                selected = state.selectedBuilding == bloc,
+                                onClick = {
+                                    onBuildingFilterChange(if (state.selectedBuilding == bloc) null else bloc)
+                                },
+                                label = { Text("$bloc ($count)") },
+                                modifier = Modifier.testTag("block_filter_${bloc.lowercase().replace(" ", "_")}")
+                            )
+                        }
+                    }
+                }
             }
 
             item {
@@ -135,6 +172,8 @@ fun ResidentsScreen(
             }
 
             item {
+                val scopeSummaries = if (state.selectedBuilding == null) state.residentSummaries
+                else state.residentSummaries.filter { it.resident.building == state.selectedBuilding }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -143,10 +182,10 @@ fun ResidentsScreen(
                 ) {
                     ResidentFilter.entries.forEach { filter ->
                         val count = when (filter) {
-                            ResidentFilter.TOUS -> state.residentSummaries.size
-                            ResidentFilter.IMPAYES -> state.residentSummaries.count { it.statusForMonth == MonthStatus.IMPAYE }
-                            ResidentFilter.PARTIELS -> state.residentSummaries.count { it.statusForMonth == MonthStatus.PARTIEL }
-                            ResidentFilter.A_JOUR -> state.residentSummaries.count { it.statusForMonth == MonthStatus.PAYE }
+                            ResidentFilter.TOUS -> scopeSummaries.size
+                            ResidentFilter.IMPAYES -> scopeSummaries.count { it.statusForMonth == MonthStatus.IMPAYE }
+                            ResidentFilter.PARTIELS -> scopeSummaries.count { it.statusForMonth == MonthStatus.PARTIEL }
+                            ResidentFilter.A_JOUR -> scopeSummaries.count { it.statusForMonth == MonthStatus.PAYE }
                         }
                         FilterChip(
                             selected = state.residentFilter == filter,
@@ -163,7 +202,7 @@ fun ResidentsScreen(
                     EmptyStateView(
                         icon = Icons.Rounded.Search,
                         title = "Aucun voisin trouvé",
-                        subtitle = "Essayez un autre nom, un numéro d'appartement ou changez le filtre."
+                        subtitle = "Essayez un autre nom, un bloc ou modifiez le filtre."
                     )
                 }
             } else {
@@ -202,6 +241,7 @@ private fun ResidentRowCard(
     val semantic = LocalSyndicColors.current
     val r: ResidentEntity = summary.resident
     val typeLabel = ResidentType.fromName(r.residentType).labelFr
+    val tagColor = parseNeighborColor(r.colorTagHex)
 
     SyndicCard(
         modifier = Modifier
@@ -209,96 +249,111 @@ private fun ResidentRowCard(
             .testTag("resident_card_${r.apartmentNumber.lowercase()}"),
         onClick = onClick
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
+        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+            // Bande verticale colorée propre à chaque voisin
+            Box(
+                modifier = Modifier
+                    .width(6.dp)
+                    .fillMaxHeight()
+                    .background(tagColor)
+            )
+            Column(modifier = Modifier.weight(1f).padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = r.apartmentNumber,
-                        style = MonoBadgeStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = r.fullName,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(tagColor.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "${r.building} · Ét. ${r.floor}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        CompactTag(
-                            text = typeLabel,
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = r.apartmentNumber,
+                            style = MonoBadgeStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                            color = tagColor,
+                            maxLines = 1
                         )
                     }
-                }
-                StatusPill(status = summary.statusForMonth)
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text(
-                        text = "Payé : ${Formatters.money(summary.paidForMonth, currency)} / ${Formatters.money(r.monthlyFee, currency)}",
-                        style = MonoBadgeStyle,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (summary.totalArrears > 0.01) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Cumul impayés : ${Formatters.money(summary.totalArrears, currency)} (${summary.unpaidMonths.size} mois)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = semantic.overdue
+                            text = r.fullName,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "${r.building} · Ét. ${r.floor}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            CompactTag(
+                                text = typeLabel,
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
+                    StatusPill(status = summary.statusForMonth)
                 }
 
-                if (summary.statusForMonth != MonthStatus.PAYE) {
-                    FilledTonalButton(
-                        onClick = onQuickPay,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("quick_pay_${r.apartmentNumber.lowercase()}")
-                    ) {
-                        Icon(
-                            Icons.Rounded.AddCard,
-                            contentDescription = "Encaisser",
-                            modifier = Modifier.size(16.dp)
+                Spacer(modifier = Modifier.height(11.dp))
+
+                // Barre de progression sur 1 année (12 mois)
+                AnnualYearProgressStrip(
+                    year = summary.selectedYear,
+                    monthsStatuses = summary.yearMonthsStatuses,
+                    paidMonthsCount = summary.yearPaidMonthsCount,
+                    yearProgress = summary.yearProgress
+                )
+
+                Spacer(modifier = Modifier.height(11.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text(
+                            text = "Mois : ${Formatters.money(summary.paidForMonth, currency)} / ${Formatters.money(r.monthlyFee, currency)}",
+                            style = MonoBadgeStyle,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Encaisser", style = MaterialTheme.typography.labelLarge)
+                        if (summary.totalArrears > 0.01) {
+                            Text(
+                                text = "Impayés : ${Formatters.money(summary.totalArrears, currency)} (${summary.unpaidMonths.size} mois)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = semantic.overdue
+                            )
+                        }
                     }
-                } else {
-                    Text(
-                        text = Formatters.money(summary.paidForMonth, currency),
-                        style = MonoAmountStyle.copy(fontSize = 15.sp),
-                        color = semantic.paid
-                    )
+
+                    if (summary.statusForMonth != MonthStatus.PAYE) {
+                        FilledTonalButton(
+                            onClick = onQuickPay,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("quick_pay_${r.apartmentNumber.lowercase()}")
+                        ) {
+                            Icon(Icons.Rounded.AddCard, contentDescription = "Encaisser", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Encaisser", style = MaterialTheme.typography.labelLarge)
+                        }
+                    } else {
+                        Text(
+                            text = Formatters.money(summary.paidForMonth, currency),
+                            style = MonoAmountStyle.copy(fontSize = 15.sp),
+                            color = Color(0xFF157F5C)
+                        )
+                    }
                 }
             }
         }

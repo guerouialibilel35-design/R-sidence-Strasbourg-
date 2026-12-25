@@ -10,6 +10,10 @@ import com.example.data.local.AppPreferences
 import com.example.data.local.AppSettings
 import com.example.data.local.SyndicDatabase
 import com.example.data.model.AccountingFilter
+import com.example.data.model.ExtraAssessmentEntity
+import com.example.data.model.ExtraCategory
+import com.example.data.model.ExtraContributionEntity
+import com.example.data.model.ExtraUrgency
 import com.example.data.model.LedgerCategory
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.LedgerType
@@ -24,6 +28,8 @@ import com.example.data.model.SyncLogEntity
 import com.example.data.model.SyncTransport
 import com.example.data.model.UserRole
 import com.example.data.repository.CategoryBreakdown
+import com.example.data.repository.ExtraAssessmentSummary
+import com.example.data.repository.ExtraParticipantSummary
 import com.example.data.repository.MonthlyCashflowPoint
 import com.example.data.repository.ResidentMonthSummary
 import com.example.data.repository.SyndicRepository
@@ -50,8 +56,11 @@ import java.util.Locale
 data class SyndicUiState(
     val settings: AppSettings = AppSettings(),
     val selectedMonthKey: String = MonthUtils.currentMonthKey(),
+    val selectedYear: Int = MonthUtils.parseMonthKey(MonthUtils.currentMonthKey()).first,
     val searchQuery: String = "",
     val residentFilter: ResidentFilter = ResidentFilter.TOUS,
+    val selectedBuilding: String? = null, // null = Tous les blocs
+    val availableBuildings: List<String> = emptyList(),
     val accountingFilter: AccountingFilter = AccountingFilter.TOUT,
     val residents: List<ResidentEntity> = emptyList(),
     val residentSummaries: List<ResidentMonthSummary> = emptyList(),
@@ -60,6 +69,12 @@ data class SyndicUiState(
     val payments: List<PaymentEntity> = emptyList(),
     val ledgerEntries: List<LedgerEntryEntity> = emptyList(),
     val filteredLedgerEntries: List<LedgerEntryEntity> = emptyList(),
+    // Cotisations hors mensualités (urgences, citernes d'eau, réparations...)
+    val extraSummaries: List<ExtraAssessmentSummary> = emptyList(),
+    val totalExtrasCollected: Double = 0.0,
+    val totalExtrasExpected: Double = 0.0,
+    val totalExtrasRemaining: Double = 0.0,
+    val activeExtrasCount: Int = 0,
     val reminderLogs: List<ReminderLogEntity> = emptyList(),
     val syncLogs: List<SyncLogEntity> = emptyList(),
     val pendingSyncCount: Int = 0,
@@ -72,6 +87,8 @@ data class SyndicUiState(
     val monthExpense: Double = 0.0,
     val monthExpectedDues: Double = 0.0,
     val monthCollectedDues: Double = 0.0,
+    val yearTotalCollectedDues: Double = 0.0,
+    val yearTotalExpectedDues: Double = 0.0,
     val totalArrearsAmount: Double = 0.0,
     val unpaidResidentsCount: Int = 0,
     val totalUnpaidMonthsCount: Int = 0,
@@ -90,6 +107,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
     private val _selectedMonthKey = MutableStateFlow(MonthUtils.currentMonthKey())
     private val _searchQuery = MutableStateFlow("")
     private val _residentFilter = MutableStateFlow(ResidentFilter.TOUS)
+    private val _selectedBuilding = MutableStateFlow<String?>(null)
     private val _accountingFilter = MutableStateFlow(AccountingFilter.TOUT)
     private val _isReady = MutableStateFlow(false)
 
@@ -100,8 +118,8 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         NotificationHelper.ensureChannels(application)
         viewModelScope.launch {
             val prefs = preferences.settingsFlow.first()
+            repository.ensureSeeded(force = false)
             if (!prefs.hasSeededOnce) {
-                repository.ensureSeeded(force = false)
                 preferences.markSeededOnce()
             }
             syncCoordinator.selectTransport(prefs.preferredTransport)
@@ -122,11 +140,19 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
     private val filterFlow = combine(
         _searchQuery,
         _residentFilter,
+        _selectedBuilding,
         _accountingFilter,
-        repository.pendingSyncCountFlow,
+        repository.pendingSyncCountFlow
+    ) { query, rFilter, building, aFilter, pending ->
+        FilterBundle(query, rFilter, building, aFilter, pending)
+    }
+
+    private val extrasFlow = combine(
+        repository.extraAssessmentsFlow,
+        repository.extraContributionsFlow,
         _isReady
-    ) { query, rFilter, aFilter, pending, ready ->
-        FilterBundle(query, rFilter, aFilter, pending, ready)
+    ) { assessments, contributions, ready ->
+        Triple(assessments, contributions, ready)
     }
 
     private val auxFlow = combine(
@@ -137,11 +163,19 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         Triple(reminders, syncLogs, syncState)
     }
 
-    val uiState: StateFlow<SyndicUiState> = combine(baseDataFlow, filterFlow, auxFlow) { base, filters, aux ->
+    val uiState: StateFlow<SyndicUiState> = combine(baseDataFlow, filterFlow, extrasFlow, auxFlow) { base, filters, extras, aux ->
+        val (extraAssessments, extraContributions, isReady) = extras
         val (reminders, syncLogs, syncState) = aux
+
         val currentMonth = MonthUtils.currentMonthKey()
-        val trackedMonths = (0..5).map { MonthUtils.offsetMonth(currentMonth, -it) }
+        val selectedYear = MonthUtils.parseMonthKey(base.selectedMonthKey).first
+        val yearMonthKeys = (1..12).map { m -> String.format(Locale.US, "%04d-%02d", selectedYear, m) }
+        val trackedArrearsMonths = (0..5).map { MonthUtils.offsetMonth(currentMonth, -it) }
         val paymentsByResident = base.payments.groupBy { it.residentSyncId }
+        val availableBuildings = base.residents.map { it.building.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sorted()
 
         val summaries = base.residents.map { resident ->
             val resPayments = paymentsByResident[resident.syncId].orEmpty()
@@ -158,7 +192,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             // Calcul des impayés sur les 6 derniers mois
             val unpaidMonths = mutableListOf<String>()
             var arrears = 0.0
-            for (mKey in trackedMonths) {
+            for (mKey in trackedArrearsMonths) {
                 val paidForM = resPayments.filter { it.periodMonth == mKey }.sumOf { it.amountPaid }
                 val diff = (resident.monthlyFee - paidForM).coerceAtLeast(0.0)
                 if (diff > 0.01) {
@@ -166,6 +200,25 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
                     arrears += diff
                 }
             }
+
+            // Progression sur 1 année (12 mois)
+            var yearPaid = 0.0
+            var yearPaidMonths = 0
+            val yearStatuses = yearMonthKeys.map { mk ->
+                val pM = resPayments.filter { it.periodMonth == mk }.sumOf { it.amountPaid }
+                yearPaid += pM.coerceAtMost(resident.monthlyFee)
+                val s = when {
+                    pM >= resident.monthlyFee - 0.01 && resident.monthlyFee > 0 -> {
+                        yearPaidMonths++
+                        MonthStatus.PAYE
+                    }
+                    pM > 0.01 -> MonthStatus.PARTIEL
+                    else -> MonthStatus.IMPAYE
+                }
+                mk to s
+            }
+            val yearExpected = resident.monthlyFee * 12.0
+            val yearProgress = if (yearExpected > 0) (yearPaid / yearExpected).toFloat().coerceIn(0f, 1f) else 0f
 
             ResidentMonthSummary(
                 resident = resident,
@@ -175,12 +228,20 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
                 statusForMonth = status,
                 totalArrears = arrears,
                 unpaidMonths = unpaidMonths,
-                totalPaidAllTime = resPayments.sumOf { it.amountPaid }
+                totalPaidAllTime = resPayments.sumOf { it.amountPaid },
+                selectedYear = selectedYear,
+                yearPaidAmount = yearPaid,
+                yearExpectedAmount = yearExpected,
+                yearPaidMonthsCount = yearPaidMonths,
+                yearMonthsStatuses = yearStatuses,
+                yearProgress = yearProgress
             )
         }
 
+        val activeBuildingFilter = filters.selectedBuilding?.takeIf { it in availableBuildings }
         val q = filters.query.trim().lowercase(Locale.FRENCH)
         val filteredSummaries = summaries.filter { summary ->
+            val matchesBuilding = activeBuildingFilter == null || summary.resident.building == activeBuildingFilter
             val matchesQuery = q.isEmpty() ||
                 summary.resident.fullName.lowercase(Locale.FRENCH).contains(q) ||
                 summary.resident.apartmentNumber.lowercase(Locale.FRENCH).contains(q) ||
@@ -191,12 +252,72 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
                 ResidentFilter.PARTIELS -> summary.statusForMonth == MonthStatus.PARTIEL
                 ResidentFilter.A_JOUR -> summary.statusForMonth == MonthStatus.PAYE
             }
-            matchesQuery && matchesStatus
+            matchesBuilding && matchesQuery && matchesStatus
         }
 
         val arrearsList = summaries
             .filter { it.totalArrears > 0.01 }
             .sortedByDescending { it.totalArrears }
+
+        // Calcul des cotisations hors mensualités
+        val contribByAssessment = extraContributions.groupBy { it.assessmentSyncId }
+        val extraSummaries = extraAssessments.map { assessment ->
+            val targetIds = assessment.participantIdsCsv
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+
+            val participants = when {
+                targetIds.isNotEmpty() -> base.residents.filter { it.syncId in targetIds }
+                assessment.targetScope != "TOUS" && assessment.targetScope != "SELECTION" ->
+                    base.residents.filter { it.building == assessment.targetScope }
+                else -> base.residents
+            }.ifEmpty { base.residents }
+
+            val assessmentContribs = contribByAssessment[assessment.syncId].orEmpty()
+            val contribsByRes = assessmentContribs.groupBy { it.residentSyncId }
+
+            val sharePerRes = if (assessment.perResidentAmount > 0.01) {
+                assessment.perResidentAmount
+            } else if (participants.isNotEmpty()) {
+                assessment.totalTargetAmount / participants.size
+            } else 0.0
+
+            val participantSummaries = participants.map { res ->
+                val list = contribsByRes[res.syncId].orEmpty().sortedByDescending { it.paymentDate }
+                val paid = list.sumOf { it.amountPaid }
+                val rem = (sharePerRes - paid).coerceAtLeast(0.0)
+                val st = when {
+                    paid >= sharePerRes - 0.01 && sharePerRes > 0 -> MonthStatus.PAYE
+                    paid > 0.01 -> MonthStatus.PARTIEL
+                    else -> MonthStatus.IMPAYE
+                }
+                ExtraParticipantSummary(
+                    resident = res,
+                    expectedShare = sharePerRes,
+                    paidAmount = paid,
+                    remainingAmount = rem,
+                    status = st,
+                    contributions = list
+                )
+            }
+            val expectedTotal = sharePerRes * participants.size
+            val collected = participantSummaries.sumOf { it.paidAmount.coerceAtMost(it.expectedShare) }
+            val rem = (expectedTotal - collected).coerceAtLeast(0.0)
+
+            ExtraAssessmentSummary(
+                assessment = assessment,
+                participants = participantSummaries,
+                collectedAmount = collected,
+                expectedTotal = expectedTotal,
+                remainingAmount = rem,
+                paidCount = participantSummaries.count { it.status == MonthStatus.PAYE },
+                partialCount = participantSummaries.count { it.status == MonthStatus.PARTIEL },
+                unpaidCount = participantSummaries.count { it.status == MonthStatus.IMPAYE },
+                progress = if (expectedTotal > 0) (collected / expectedTotal).toFloat().coerceIn(0f, 1f) else 0f
+            )
+        }
 
         val filteredLedger = base.ledger.filter { entry ->
             when (filters.accountingFilter) {
@@ -206,7 +327,6 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        // Calculs globaux
         val totalIncomeAll = base.ledger.filter { it.type == LedgerType.RECETTE.name }.sumOf { it.amount }
         val totalExpenseAll = base.ledger.filter { it.type == LedgerType.DEPENSE.name }.sumOf { it.amount }
         val ymFormat = SimpleDateFormat("yyyy-MM", Locale.US)
@@ -229,12 +349,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             val exp = base.ledger
                 .filter { it.type == LedgerType.DEPENSE.name && ymFormat.format(Date(it.entryDate)) == mk }
                 .sumOf { it.amount }
-            MonthlyCashflowPoint(
-                monthKey = mk,
-                shortLabel = MonthUtils.formatMonthShort(mk),
-                income = inc,
-                expense = exp
-            )
+            MonthlyCashflowPoint(mk, MonthUtils.formatMonthShort(mk), inc, exp)
         }
 
         val expenseEntries = base.ledger.filter { it.type == LedgerType.DEPENSE.name }
@@ -250,8 +365,11 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         SyndicUiState(
             settings = base.settings,
             selectedMonthKey = base.selectedMonthKey,
+            selectedYear = selectedYear,
             searchQuery = filters.query,
             residentFilter = filters.residentFilter,
+            selectedBuilding = activeBuildingFilter,
+            availableBuildings = availableBuildings,
             accountingFilter = filters.accountingFilter,
             residents = base.residents,
             residentSummaries = summaries,
@@ -260,6 +378,11 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             payments = base.payments,
             ledgerEntries = base.ledger,
             filteredLedgerEntries = filteredLedger,
+            extraSummaries = extraSummaries,
+            totalExtrasCollected = extraSummaries.sumOf { it.collectedAmount },
+            totalExtrasExpected = extraSummaries.sumOf { it.expectedTotal },
+            totalExtrasRemaining = extraSummaries.sumOf { it.remainingAmount },
+            activeExtrasCount = extraSummaries.count { it.assessment.urgency != ExtraUrgency.CLOTURE.name },
             reminderLogs = reminders,
             syncLogs = syncLogs,
             pendingSyncCount = filters.pendingCount,
@@ -271,12 +394,14 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             monthExpense = monthExpense,
             monthExpectedDues = monthExpected,
             monthCollectedDues = monthCollected,
+            yearTotalCollectedDues = summaries.sumOf { it.yearPaidAmount },
+            yearTotalExpectedDues = summaries.sumOf { it.yearExpectedAmount },
             totalArrearsAmount = arrearsList.sumOf { it.totalArrears },
             unpaidResidentsCount = arrearsList.size,
             totalUnpaidMonthsCount = arrearsList.sumOf { it.unpaidMonths.size },
             cashflowSeries = cashflowSeries,
             expenseBreakdown = breakdown,
-            isReady = filters.ready
+            isReady = isReady
         )
     }.stateIn(
         scope = viewModelScope,
@@ -287,11 +412,11 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
     // --- Actions de filtre & navigation mois ---
     fun setSearchQuery(query: String) { _searchQuery.value = query }
     fun setResidentFilter(filter: ResidentFilter) { _residentFilter.value = filter }
+    fun setBuildingFilter(building: String?) { _selectedBuilding.value = building }
     fun setAccountingFilter(filter: AccountingFilter) { _accountingFilter.value = filter }
     fun shiftSelectedMonth(delta: Int) {
         _selectedMonthKey.value = MonthUtils.offsetMonth(_selectedMonthKey.value, delta)
     }
-    fun selectMonth(monthKey: String) { _selectedMonthKey.value = monthKey }
 
     // --- CRUD Voisins ---
     fun saveResident(
@@ -305,13 +430,14 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         residentType: ResidentType,
         monthlyFee: Double,
         moveInDate: String,
-        notes: String
+        notes: String,
+        colorTagHex: String
     ) {
         viewModelScope.launch {
             val role = uiState.value.settings.userRole
             repository.saveResident(
                 existingSyncId, apartmentNumber, building, floor, fullName,
-                phone, email, residentType, monthlyFee, moveInDate, notes, role
+                phone, email, residentType, monthlyFee, moveInDate, notes, colorTagHex, role
             )
             syncCoordinator.notifyLocalChange()
             _toastMessage.tryEmit(
@@ -328,7 +454,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // --- Paiements ---
+    // --- Paiements mensuels ---
     fun recordPayment(
         resident: ResidentEntity,
         periodMonth: String,
@@ -340,9 +466,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             val role = uiState.value.settings.userRole
             val payment = repository.recordPayment(resident, periodMonth, amountPaid, method, role, notes)
             syncCoordinator.notifyLocalChange()
-            _toastMessage.tryEmit(
-                "Paiement enregistré · Reçu ${payment.receiptRef}"
-            )
+            _toastMessage.tryEmit("Paiement enregistré · Reçu ${payment.receiptRef}")
         }
     }
 
@@ -352,6 +476,107 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             syncCoordinator.notifyLocalChange()
             _toastMessage.tryEmit("Paiement annulé.")
         }
+    }
+
+    // --- Cotisations hors mensualités (Urgences / Citernes d'eau / Réparations) ---
+    fun saveExtraAssessment(
+        existing: ExtraAssessmentEntity?,
+        title: String,
+        category: ExtraCategory,
+        urgency: ExtraUrgency,
+        description: String,
+        totalTargetAmount: Double,
+        perResidentAmount: Double,
+        targetScope: String,
+        participantIdsCsv: String
+    ) {
+        viewModelScope.launch {
+            val role = uiState.value.settings.userRole
+            repository.saveExtraAssessment(
+                existing, title, category, urgency, description,
+                totalTargetAmount, perResidentAmount, targetScope, participantIdsCsv, role
+            )
+            syncCoordinator.notifyLocalChange()
+            _toastMessage.tryEmit(
+                if (existing == null) "Collecte exceptionnelle créée !" else "Collecte mise à jour."
+            )
+        }
+    }
+
+    fun toggleExtraUrgency(assessment: ExtraAssessmentEntity, urgency: ExtraUrgency) {
+        viewModelScope.launch {
+            repository.toggleExtraUrgency(assessment, urgency, uiState.value.settings.userRole)
+            syncCoordinator.notifyLocalChange()
+            _toastMessage.tryEmit("Statut : ${urgency.labelFr}")
+        }
+    }
+
+    fun deleteExtraAssessment(assessment: ExtraAssessmentEntity) {
+        viewModelScope.launch {
+            repository.deleteExtraAssessment(assessment, uiState.value.settings.userRole)
+            syncCoordinator.notifyLocalChange()
+            _toastMessage.tryEmit("Collecte supprimée.")
+        }
+    }
+
+    fun recordExtraContribution(
+        assessment: ExtraAssessmentEntity,
+        resident: ResidentEntity,
+        amountPaid: Double,
+        method: PaymentMethod,
+        notes: String
+    ) {
+        viewModelScope.launch {
+            val contrib = repository.recordExtraContribution(
+                assessment, resident, amountPaid, method, uiState.value.settings.userRole, notes
+            )
+            syncCoordinator.notifyLocalChange()
+            _toastMessage.tryEmit("Participation enregistrée · ${contrib.receiptRef}")
+        }
+    }
+
+    fun deleteExtraContribution(contrib: ExtraContributionEntity) {
+        viewModelScope.launch {
+            repository.deleteExtraContribution(contrib, uiState.value.settings.userRole)
+            syncCoordinator.notifyLocalChange()
+            _toastMessage.tryEmit("Participation annulée.")
+        }
+    }
+
+    fun recordExtraExpenseInvoice(
+        assessment: ExtraAssessmentEntity,
+        actualCost: Double,
+        method: PaymentMethod,
+        supplierRef: String
+    ) {
+        viewModelScope.launch {
+            repository.recordExtraExpenseInvoice(
+                assessment, actualCost, method, supplierRef, uiState.value.settings.userRole
+            )
+            syncCoordinator.notifyLocalChange()
+            _toastMessage.tryEmit("Facture fournisseur ajoutée en comptabilité.")
+        }
+    }
+
+    fun sendExtraSmsReminder(context: Context, assessment: ExtraAssessmentEntity, participant: ExtraParticipantSummary) {
+        val settings = uiState.value.settings
+        val smsBody = Formatters.buildExtraSmsReminder(
+            residentName = participant.resident.fullName,
+            apartmentNumber = participant.resident.apartmentNumber,
+            residenceName = settings.residenceName,
+            assessmentTitle = assessment.title,
+            amountDue = participant.remainingAmount,
+            currency = settings.currencySymbol
+        )
+        viewModelScope.launch {
+            repository.logReminder(participant.resident, participant.remainingAmount, "SMS", smsBody)
+        }
+        val intent = Intent(Intent.ACTION_SENDTO).apply {
+            data = Uri.parse("smsto:${participant.resident.phone}")
+            putExtra("sms_body", smsBody)
+        }
+        runCatching { context.startActivity(intent) }
+            .onFailure { _toastMessage.tryEmit("Aucune application SMS disponible.") }
     }
 
     // --- Comptabilité ---
@@ -369,9 +594,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             val role = uiState.value.settings.userRole
             repository.saveLedgerEntry(existing, type, category, title, description, amount, method, receiptRef, role)
             syncCoordinator.notifyLocalChange()
-            _toastMessage.tryEmit(
-                if (type == LedgerType.RECETTE) "Recette enregistrée." else "Dépense enregistrée."
-            )
+            _toastMessage.tryEmit(if (type == LedgerType.RECETTE) "Recette enregistrée." else "Dépense enregistrée.")
         }
     }
 
@@ -390,12 +613,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             val monthsLabel = summary.unpaidMonths.joinToString(", ") { MonthUtils.formatMonthShort(it) }
             val title = "Rappel impayé · Apt. ${summary.resident.apartmentNumber}"
             val body = "${summary.resident.fullName} — ${Formatters.money(summary.totalArrears, settings.currencySymbol)} dus ($monthsLabel)."
-            val posted = NotificationHelper.showReminderNotification(
-                context = context,
-                title = title,
-                body = body,
-                notificationId = summary.resident.syncId.hashCode()
-            )
+            val posted = NotificationHelper.showReminderNotification(context, title, body, summary.resident.syncId.hashCode())
             repository.logReminder(summary.resident, summary.totalArrears, "NOTIFICATION", body)
             _toastMessage.tryEmit(
                 if (posted) "Notification de rappel envoyée." else "Rappel journalisé (activez les notifications)."
@@ -518,8 +736,8 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
     private data class FilterBundle(
         val query: String,
         val residentFilter: ResidentFilter,
+        val selectedBuilding: String?,
         val accountingFilter: AccountingFilter,
-        val pendingCount: Int,
-        val ready: Boolean
+        val pendingCount: Int
     )
 }

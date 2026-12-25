@@ -1,19 +1,18 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -48,11 +47,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CurrencyOption
 import com.example.ui.SyndicUiState
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.SyndicCard
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     state: SyndicUiState,
@@ -74,8 +74,7 @@ fun SettingsScreen(
 
     var showClearDialog by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
-
-    val currencies = listOf("€", "MAD", "TND", "CHF", "CAD", "XOF")
+    val selectedOption = CurrencyOption.fromSymbol(currency)
 
     Scaffold(
         topBar = {
@@ -86,9 +85,7 @@ fun SettingsScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Retour")
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
             )
         },
         containerColor = MaterialTheme.colorScheme.background
@@ -131,24 +128,30 @@ fun SettingsScreen(
                         OutlinedTextField(
                             value = feeText,
                             onValueChange = { feeText = it.replace(',', '.') },
-                            label = { Text("Mensualité par défaut ($currency)") },
+                            label = { Text("Mensualité par défaut (${selectedOption.symbol})") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Text("Devise", style = MaterialTheme.typography.labelLarge)
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+
+                        Text(
+                            text = "Devise active : ${selectedOption.fullLabel}",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            currencies.forEach { cur ->
+                            CurrencyOption.entries.forEach { opt ->
                                 FilterChip(
-                                    selected = currency == cur,
-                                    onClick = { currency = cur },
-                                    label = { Text(cur) }
+                                    selected = selectedOption == opt,
+                                    onClick = { currency = opt.symbol },
+                                    label = { Text("${opt.flag} ${opt.symbol} · ${opt.code}") },
+                                    modifier = Modifier.testTag("currency_${opt.code.lowercase()}")
                                 )
                             }
                         }
+
                         Button(
                             onClick = {
                                 onSaveResidence(
@@ -172,10 +175,7 @@ fun SettingsScreen(
             item {
                 SyndicCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            "Notifications de rappel",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
+                        Text("Notifications de rappel", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -202,9 +202,7 @@ fun SettingsScreen(
                             onValueChange = { reminderDay = it },
                             valueRange = 1f..28f,
                             steps = 26,
-                            onValueChangeFinished = {
-                                onUpdateReminders(remindersEnabled, reminderDay.toInt())
-                            }
+                            onValueChangeFinished = { onUpdateReminders(remindersEnabled, reminderDay.toInt()) }
                         )
                         OutlinedButton(
                             onClick = onTestNotification,
@@ -221,19 +219,13 @@ fun SettingsScreen(
             item {
                 SyndicCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            "Données hors ligne",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
+                        Text("Données hors ligne", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                         Text(
                             "Les données sont stockées localement sur votre smartphone et peuvent être échangées en temps réel via Bluetooth ou Wi-Fi Direct.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        OutlinedButton(
-                            onClick = { showResetDialog = true },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        OutlinedButton(onClick = { showResetDialog = true }, modifier = Modifier.fillMaxWidth()) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Recharger les données de démo")
@@ -268,7 +260,7 @@ fun SettingsScreen(
     if (showClearDialog) {
         ConfirmDeleteDialog(
             title = "Effacer toutes les données ?",
-            message = "Cette action supprimera tous les voisins, paiements et écritures stockés localement.",
+            message = "Cette action supprimera tous les voisins, paiements, extras et écritures stockés localement.",
             confirmLabel = "Tout effacer",
             onDismiss = { showClearDialog = false },
             onConfirm = {

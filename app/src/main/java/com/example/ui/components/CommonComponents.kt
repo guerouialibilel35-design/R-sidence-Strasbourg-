@@ -3,7 +3,9 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,7 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DirectionsCar
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
@@ -58,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.LedgerCategory
 import com.example.data.model.MonthStatus
+import com.example.data.model.ResidentColorPalette
 import com.example.data.model.SyncTransport
 import com.example.data.repository.CategoryBreakdown
 import com.example.data.repository.MonthlyCashflowPoint
@@ -66,6 +71,11 @@ import com.example.ui.theme.MonoAmountStyle
 import com.example.ui.theme.MonoBadgeStyle
 import com.example.util.Formatters
 import com.example.util.MonthUtils
+
+fun parseNeighborColor(hex: String): Color {
+    return runCatching { Color(android.graphics.Color.parseColor(hex)) }
+        .getOrElse { Color(0xFF0F5C4D) }
+}
 
 @Composable
 fun SyndicCard(
@@ -84,6 +94,121 @@ fun SyndicCard(
         tonalElevation = 1.dp
     ) {
         content()
+    }
+}
+
+@Composable
+fun AnnualYearProgressStrip(
+    year: Int,
+    monthsStatuses: List<Pair<String, MonthStatus>>,
+    paidMonthsCount: Int,
+    yearProgress: Float,
+    modifier: Modifier = Modifier,
+    showMonthInitials: Boolean = false
+) {
+    val semantic = LocalSyndicColors.current
+    val currentMonth = MonthUtils.currentMonthKey()
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Progression $year : $paidMonthsCount/12 mois",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "${(yearProgress * 100).toInt()} %",
+                style = MonoBadgeStyle.copy(fontSize = 11.sp),
+                color = if (yearProgress >= 0.99f) semantic.paid else MaterialTheme.colorScheme.primary
+            )
+        }
+        Spacer(modifier = Modifier.height(5.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            val monthInitials = listOf("J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D")
+            monthsStatuses.forEachIndexed { idx, (mk, status) ->
+                val isFuture = mk > currentMonth
+                val color = when {
+                    status == MonthStatus.PAYE -> semantic.paid
+                    status == MonthStatus.PARTIEL -> semantic.partial
+                    isFuture -> MaterialTheme.colorScheme.surfaceVariant
+                    else -> semantic.overdue.copy(alpha = 0.72f)
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(if (showMonthInitials) 10.dp else 7.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(color)
+                    )
+                    if (showMonthInitials) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = monthInitials.getOrElse(idx) { "" },
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ColorTagPicker(
+    selectedHex: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ResidentColorPalette.options.forEach { opt ->
+            val color = parseNeighborColor(opt.hex)
+            val isSelected = selectedHex.equals(opt.hex, ignoreCase = true)
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clickable { onSelect(opt.hex) },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(if (isSelected) 36.dp else 30.dp)
+                        .clip(CircleShape)
+                        .background(color)
+                        .border(
+                            width = if (isSelected) 3.dp else 1.dp,
+                            color = if (isSelected) MaterialTheme.colorScheme.onSurface else Color.White.copy(alpha = 0.6f),
+                            shape = CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = opt.labelFr,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -183,12 +308,7 @@ fun SyncStatusChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = fg,
-                modifier = Modifier.size(14.dp)
-            )
+            Icon(imageVector = icon, contentDescription = label, tint = fg, modifier = Modifier.size(14.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -220,14 +340,8 @@ fun MonthSelectorBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(
-                onClick = onPrevious,
-                modifier = Modifier.testTag("month_prev_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                    contentDescription = "Mois précédent"
-                )
+            IconButton(onClick = onPrevious, modifier = Modifier.testTag("month_prev_button")) {
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Mois précédent")
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
@@ -241,14 +355,8 @@ fun MonthSelectorBar(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(
-                onClick = onNext,
-                modifier = Modifier.testTag("month_next_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = "Mois suivant"
-                )
+            IconButton(onClick = onNext, modifier = Modifier.testTag("month_next_button")) {
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Mois suivant")
             }
         }
     }
@@ -324,33 +432,20 @@ fun CashflowBarChart(
             )
         }
         Spacer(modifier = Modifier.height(14.dp))
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(140.dp)
-        ) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(140.dp)) {
             val h = size.height
             val w = size.width
-            // Lignes de grille horizontales
             repeat(3) { i ->
                 val y = h * (i / 2f)
-                drawLine(
-                    color = gridColor,
-                    start = Offset(0f, y),
-                    end = Offset(w, y),
-                    strokeWidth = 1.dp.toPx()
-                )
+                drawLine(color = gridColor, start = Offset(0f, y), end = Offset(w, y), strokeWidth = 1.dp.toPx())
             }
-
             val groupWidth = w / points.size
             val barWidth = (groupWidth * 0.28f).coerceAtMost(24.dp.toPx())
             val gap = 6.dp.toPx()
-
             points.forEachIndexed { index, point ->
                 val centerX = groupWidth * index + groupWidth / 2f
                 val incH = ((point.income / maxVal).toFloat() * (h - 6.dp.toPx())).coerceAtLeast(3.dp.toPx())
                 val expH = ((point.expense / maxVal).toFloat() * (h - 6.dp.toPx())).coerceAtLeast(3.dp.toPx())
-
                 drawRoundRect(
                     color = semantic.income,
                     topLeft = Offset(centerX - barWidth - gap / 2f, h - incH),
@@ -384,17 +479,8 @@ fun CashflowBarChart(
 @Composable
 private fun LegendDot(color: Color, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(color)
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(color))
+        Text(text = label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -421,23 +507,18 @@ fun ExpenseDonutChart(
         )
         return
     }
-
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        Box(
-            modifier = Modifier.size(120.dp),
-            contentAlignment = Alignment.Center
-        ) {
+        Box(modifier = Modifier.size(120.dp), contentAlignment = Alignment.Center) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val strokeWidth = 18.dp.toPx()
                 var startAngle = -90f
                 val diameter = size.minDimension - strokeWidth
                 val topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f)
                 val arcSize = Size(diameter, diameter)
-
                 items.take(6).forEachIndexed { idx, item ->
                     val sweep = (item.share * 360f).coerceAtLeast(4f)
                     drawArc(
@@ -453,24 +534,16 @@ fun ExpenseDonutChart(
                 }
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Total", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
-                    text = "Total",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = Formatters.money(totalExpense, currency),
+                    Formatters.money(totalExpense, currency),
                     style = MonoAmountStyle.copy(fontSize = 13.sp),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1
                 )
             }
         }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items.take(5).forEachIndexed { idx, item ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -482,12 +555,7 @@ fun ExpenseDonutChart(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(palette[idx % palette.size])
-                        )
+                        Box(modifier = Modifier.size(9.dp).clip(RoundedCornerShape(3.dp)).background(palette[idx % palette.size]))
                         Text(
                             text = item.category.labelFr,
                             style = MaterialTheme.typography.bodySmall,
@@ -527,19 +595,10 @@ fun EmptyStateView(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(28.dp)
-            )
+            Icon(icon, contentDescription = title, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
         }
         Spacer(modifier = Modifier.height(12.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface
-        )
+        Text(text = title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = subtitle,
@@ -552,6 +611,7 @@ fun EmptyStateView(
 
 fun categoryIcon(category: LedgerCategory): ImageVector = when (category) {
     LedgerCategory.COTISATION -> Icons.Rounded.Paid
+    LedgerCategory.COTISATION_EXTRA -> Icons.Rounded.VolunteerActivism
     LedgerCategory.PARKING -> Icons.Rounded.DirectionsCar
     LedgerCategory.SUBVENTION -> Icons.Rounded.HomeWork
     LedgerCategory.AUTRE_RECETTE -> Icons.Rounded.Paid

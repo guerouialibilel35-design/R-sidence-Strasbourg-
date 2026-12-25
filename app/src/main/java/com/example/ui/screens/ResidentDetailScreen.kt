@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +34,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -43,6 +45,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,18 +55,22 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.MonthStatus
 import com.example.data.model.PaymentEntity
 import com.example.data.model.PaymentMethod
+import com.example.data.model.ResidentColorPalette
 import com.example.data.model.ResidentType
 import com.example.data.model.UserRole
 import com.example.data.repository.ResidentMonthSummary
+import com.example.ui.components.AnnualYearProgressStrip
 import com.example.ui.components.CompactTag
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SyndicCard
+import com.example.ui.components.parseNeighborColor
 import com.example.ui.theme.LocalSyndicColors
 import com.example.ui.theme.MonoAmountStyle
 import com.example.ui.theme.MonoBadgeStyle
 import com.example.util.Formatters
 import com.example.util.MonthUtils
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,8 +89,9 @@ fun ResidentDetailScreen(
 ) {
     val semantic = LocalSyndicColors.current
     val r = summary.resident
+    val tagColor = parseNeighborColor(r.colorTagHex)
     val currentMonth = MonthUtils.currentMonthKey()
-    val recentMonths = (5 downTo 0).map { MonthUtils.offsetMonth(currentMonth, -it) }
+    val fullYearMonths = (1..12).map { m -> String.format(Locale.US, "%04d-%02d", summary.selectedYear, m) }
 
     Scaffold(
         topBar = {
@@ -108,9 +117,7 @@ fun ResidentDetailScreen(
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Supprimer le voisin")
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
             )
         },
         containerColor = MaterialTheme.colorScheme.background
@@ -122,7 +129,7 @@ fun ResidentDetailScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Carte d'identité personnelle du voisin
+            // Carte d'identité personnelle avec code couleur du voisin
             item {
                 SyndicCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(18.dp)) {
@@ -132,15 +139,16 @@ fun ResidentDetailScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(60.dp)
+                                    .size(64.dp)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                    .background(tagColor)
+                                    .border(3.dp, tagColor.copy(alpha = 0.28f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = Formatters.initials(r.fullName),
                                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    color = Color.White
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
@@ -158,11 +166,16 @@ fun ResidentDetailScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     CompactTag(
                                         text = ResidentType.fromName(r.residentType).labelFr,
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                        containerColor = tagColor.copy(alpha = 0.16f),
+                                        contentColor = tagColor
                                     )
                                     CompactTag(
-                                        text = "${Formatters.money(r.monthlyFee, currency)} / mois",
+                                        text = ResidentColorPalette.labelFor(r.colorTagHex),
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    CompactTag(
+                                        text = "${Formatters.money(r.monthlyFee, currency)}/m",
                                         containerColor = MaterialTheme.colorScheme.surfaceVariant,
                                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                         monospace = true
@@ -174,31 +187,15 @@ fun ResidentDetailScreen(
                         if (r.phone.isNotBlank() || r.email.isNotBlank() || r.notes.isNotBlank()) {
                             Spacer(modifier = Modifier.height(14.dp))
                             if (r.phone.isNotBlank()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Call,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text(r.phone, style = MaterialTheme.typography.bodySmall)
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
                             }
                             if (r.email.isNotBlank()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Email,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Rounded.Email, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text(r.email, style = MaterialTheme.typography.bodySmall)
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
@@ -242,22 +239,13 @@ fun ResidentDetailScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Encaisser")
                             }
-                            FilledTonalButton(
-                                onClick = onCall,
-                                modifier = Modifier.testTag("detail_call_button")
-                            ) {
+                            FilledTonalButton(onClick = onCall, modifier = Modifier.testTag("detail_call_button")) {
                                 Icon(Icons.Rounded.Call, contentDescription = "Appeler", modifier = Modifier.size(18.dp))
                             }
-                            FilledTonalButton(
-                                onClick = onSendSms,
-                                modifier = Modifier.testTag("detail_sms_button")
-                            ) {
+                            FilledTonalButton(onClick = onSendSms, modifier = Modifier.testTag("detail_sms_button")) {
                                 Icon(Icons.Rounded.Sms, contentDescription = "Rappel SMS", modifier = Modifier.size(18.dp))
                             }
-                            FilledTonalButton(
-                                onClick = onSendNotification,
-                                modifier = Modifier.testTag("detail_notif_button")
-                            ) {
+                            FilledTonalButton(onClick = onSendNotification, modifier = Modifier.testTag("detail_notif_button")) {
                                 Icon(Icons.Rounded.NotificationsActive, contentDescription = "Notification rappel", modifier = Modifier.size(18.dp))
                             }
                         }
@@ -265,7 +253,51 @@ fun ResidentDetailScreen(
                 }
             }
 
-            // Résumé financier du voisin
+            // Carte de progression annuelle sur 12 mois
+            item {
+                SyndicCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    "Bilan annuel ${summary.selectedYear}",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    "${Formatters.money(summary.yearPaidAmount, currency)} / ${Formatters.money(summary.yearExpectedAmount, currency)}",
+                                    style = MonoBadgeStyle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = "${(summary.yearProgress * 100).toInt()} %",
+                                style = MonoAmountStyle.copy(fontSize = 22.sp),
+                                color = if (summary.yearProgress >= 0.99f) semantic.paid else tagColor
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { summary.yearProgress },
+                            modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(99.dp)),
+                            color = tagColor,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            strokeCap = StrokeCap.Round
+                        )
+                        AnnualYearProgressStrip(
+                            year = summary.selectedYear,
+                            monthsStatuses = summary.yearMonthsStatuses,
+                            paidMonthsCount = summary.yearPaidMonthsCount,
+                            yearProgress = summary.yearProgress,
+                            showMonthInitials = true
+                        )
+                    }
+                }
+            }
+
+            // Résumé financier rapide
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -275,11 +307,7 @@ fun ResidentDetailScreen(
                         Column(modifier = Modifier.padding(14.dp)) {
                             Text("Total versé", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                Formatters.money(summary.totalPaidAllTime, currency),
-                                style = MonoAmountStyle.copy(fontSize = 18.sp),
-                                color = semantic.paid
-                            )
+                            Text(Formatters.money(summary.totalPaidAllTime, currency), style = MonoAmountStyle.copy(fontSize = 18.sp), color = semantic.paid)
                         }
                     }
                     SyndicCard(modifier = Modifier.weight(1f)) {
@@ -291,37 +319,32 @@ fun ResidentDetailScreen(
                                 style = MonoAmountStyle.copy(fontSize = 18.sp),
                                 color = if (summary.totalArrears > 0.01) semantic.overdue else semantic.paid
                             )
-                            Text(
-                                "${summary.unpaidMonths.size} mois en retard",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Text("${summary.unpaidMonths.size} mois en retard", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
             }
 
-            // Grille des 6 derniers mois
+            // Grille complète 12 mois (Janv. -> Déc.)
             item {
-                SectionHeader(title = "Suivi des mensualités (6 mois)")
+                SectionHeader(title = "Calendrier ${summary.selectedYear} (12 mois)")
                 Spacer(modifier = Modifier.height(8.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    recentMonths.chunked(3).forEach { rowMonths ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                    fullYearMonths.chunked(3).forEach { rowMonths ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             rowMonths.forEach { mk ->
                                 val paid = payments.filter { it.periodMonth == mk }.sumOf { it.amountPaid }
+                                val isFuture = mk > currentMonth
                                 val status = when {
                                     paid >= r.monthlyFee - 0.01 && r.monthlyFee > 0 -> MonthStatus.PAYE
                                     paid > 0.01 -> MonthStatus.PARTIEL
                                     else -> MonthStatus.IMPAYE
                                 }
-                                val (fg, bg) = when (status) {
-                                    MonthStatus.PAYE -> semantic.paid to semantic.paidContainer
-                                    MonthStatus.PARTIEL -> semantic.partial to semantic.partialContainer
-                                    MonthStatus.IMPAYE -> semantic.overdue to semantic.overdueContainer
+                                val (fg, bg) = when {
+                                    status == MonthStatus.PAYE -> semantic.paid to semantic.paidContainer
+                                    status == MonthStatus.PARTIEL -> semantic.partial to semantic.partialContainer
+                                    isFuture -> MaterialTheme.colorScheme.onSurfaceVariant to MaterialTheme.colorScheme.surfaceVariant
+                                    else -> semantic.overdue to semantic.overdueContainer
                                 }
                                 Surface(
                                     modifier = Modifier
@@ -335,7 +358,7 @@ fun ResidentDetailScreen(
                                     color = bg
                                 ) {
                                     Column(
-                                        modifier = Modifier.padding(12.dp),
+                                        modifier = Modifier.padding(10.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
                                         Text(
@@ -344,7 +367,7 @@ fun ResidentDetailScreen(
                                             color = fg
                                         )
                                         Text(
-                                            text = status.labelFr,
+                                            text = if (isFuture && status == MonthStatus.IMPAYE) "À venir" else status.labelFr,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = fg
                                         )
@@ -389,8 +412,7 @@ fun ResidentDetailScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = MonthUtils.formatMonthLabel(payment.periodMonth),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                                 )
                                 Text(
                                     text = "${PaymentMethod.fromName(payment.method).labelFr} · ${Formatters.dateShort(payment.paymentDate)} · ${UserRole.fromName(payment.collectedByRole).shortLabel}",
@@ -423,11 +445,7 @@ fun ResidentDetailScreen(
                                 onClick = { onDeletePayment(payment) },
                                 modifier = Modifier.testTag("delete_payment_${payment.syncId}")
                             ) {
-                                Icon(
-                                    Icons.Rounded.DeleteOutline,
-                                    contentDescription = "Annuler ce paiement",
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Annuler ce paiement", modifier = Modifier.size(18.dp))
                             }
                         }
                     }

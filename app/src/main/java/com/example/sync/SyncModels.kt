@@ -1,5 +1,7 @@
 package com.example.sync
 
+import com.example.data.model.ExtraAssessmentEntity
+import com.example.data.model.ExtraContributionEntity
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.PaymentEntity
 import com.example.data.model.ResidentEntity
@@ -20,6 +22,7 @@ data class SyncResidentDto(
     val monthlyFee: Double,
     val moveInDate: String,
     val notes: String,
+    val colorTagHex: String = "#0F5C4D",
     val updatedAt: Long,
     val isDeleted: Boolean,
     val originDevice: String
@@ -58,6 +61,38 @@ data class SyncLedgerDto(
     val originDevice: String
 )
 
+data class SyncExtraAssessmentDto(
+    val syncId: String,
+    val title: String,
+    val category: String,
+    val urgency: String,
+    val description: String,
+    val totalTargetAmount: Double,
+    val perResidentAmount: Double,
+    val targetScope: String,
+    val participantIdsCsv: String,
+    val expenseRecordedInLedger: Boolean,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val isDeleted: Boolean,
+    val originDevice: String
+)
+
+data class SyncExtraContributionDto(
+    val syncId: String,
+    val assessmentSyncId: String,
+    val residentSyncId: String,
+    val amountPaid: Double,
+    val paymentDate: Long,
+    val method: String,
+    val receiptRef: String,
+    val collectedByRole: String,
+    val notes: String,
+    val updatedAt: Long,
+    val isDeleted: Boolean,
+    val originDevice: String
+)
+
 data class SyncPacket(
     val packetType: String, // "SYNC_FULL", "SYNC_DELTA", "SYNC_ACK"
     val senderName: String,
@@ -66,63 +101,63 @@ data class SyncPacket(
     val residents: List<SyncResidentDto> = emptyList(),
     val payments: List<SyncPaymentDto> = emptyList(),
     val ledgerEntries: List<SyncLedgerDto> = emptyList(),
+    val extraAssessments: List<SyncExtraAssessmentDto> = emptyList(),
+    val extraContributions: List<SyncExtraContributionDto> = emptyList(),
     val ackCount: Int = 0
 ) {
     fun toSnapshot(): SyncDeltaSnapshot = SyncDeltaSnapshot(
         residents = residents.map {
             ResidentEntity(
-                syncId = it.syncId,
-                apartmentNumber = it.apartmentNumber,
-                building = it.building,
-                floor = it.floor,
-                fullName = it.fullName,
-                phone = it.phone,
-                email = it.email,
-                residentType = it.residentType,
-                monthlyFee = it.monthlyFee,
-                moveInDate = it.moveInDate,
-                notes = it.notes,
-                updatedAt = it.updatedAt,
-                isDeleted = it.isDeleted,
-                originDevice = it.originDevice,
-                isPendingSync = false
+                syncId = it.syncId, apartmentNumber = it.apartmentNumber,
+                building = it.building, floor = it.floor, fullName = it.fullName,
+                phone = it.phone, email = it.email, residentType = it.residentType,
+                monthlyFee = it.monthlyFee, moveInDate = it.moveInDate,
+                notes = it.notes, colorTagHex = it.colorTagHex,
+                updatedAt = it.updatedAt, isDeleted = it.isDeleted,
+                originDevice = it.originDevice, isPendingSync = false
             )
         },
         payments = payments.map {
             PaymentEntity(
-                syncId = it.syncId,
-                residentSyncId = it.residentSyncId,
-                periodMonth = it.periodMonth,
-                amountPaid = it.amountPaid,
-                expectedAmount = it.expectedAmount,
-                paymentDate = it.paymentDate,
-                method = it.method,
-                receiptRef = it.receiptRef,
-                collectedByRole = it.collectedByRole,
-                notes = it.notes,
-                updatedAt = it.updatedAt,
-                isDeleted = it.isDeleted,
-                originDevice = it.originDevice,
-                isPendingSync = false
+                syncId = it.syncId, residentSyncId = it.residentSyncId,
+                periodMonth = it.periodMonth, amountPaid = it.amountPaid,
+                expectedAmount = it.expectedAmount, paymentDate = it.paymentDate,
+                method = it.method, receiptRef = it.receiptRef,
+                collectedByRole = it.collectedByRole, notes = it.notes,
+                updatedAt = it.updatedAt, isDeleted = it.isDeleted,
+                originDevice = it.originDevice, isPendingSync = false
             )
         },
         ledgerEntries = ledgerEntries.map {
             LedgerEntryEntity(
-                syncId = it.syncId,
-                type = it.type,
-                category = it.category,
-                title = it.title,
-                description = it.description,
-                amount = it.amount,
-                entryDate = it.entryDate,
-                method = it.method,
-                receiptRef = it.receiptRef,
-                recordedByRole = it.recordedByRole,
-                linkedPaymentSyncId = it.linkedPaymentSyncId,
-                updatedAt = it.updatedAt,
-                isDeleted = it.isDeleted,
-                originDevice = it.originDevice,
+                syncId = it.syncId, type = it.type, category = it.category,
+                title = it.title, description = it.description, amount = it.amount,
+                entryDate = it.entryDate, method = it.method, receiptRef = it.receiptRef,
+                recordedByRole = it.recordedByRole, linkedPaymentSyncId = it.linkedPaymentSyncId,
+                updatedAt = it.updatedAt, isDeleted = it.isDeleted,
+                originDevice = it.originDevice, isPendingSync = false
+            )
+        },
+        extraAssessments = extraAssessments.map {
+            ExtraAssessmentEntity(
+                syncId = it.syncId, title = it.title, category = it.category,
+                urgency = it.urgency, description = it.description,
+                totalTargetAmount = it.totalTargetAmount, perResidentAmount = it.perResidentAmount,
+                targetScope = it.targetScope, participantIdsCsv = it.participantIdsCsv,
+                expenseRecordedInLedger = it.expenseRecordedInLedger,
+                createdAt = it.createdAt, updatedAt = it.updatedAt,
+                isDeleted = it.isDeleted, originDevice = it.originDevice,
                 isPendingSync = false
+            )
+        },
+        extraContributions = extraContributions.map {
+            ExtraContributionEntity(
+                syncId = it.syncId, assessmentSyncId = it.assessmentSyncId,
+                residentSyncId = it.residentSyncId, amountPaid = it.amountPaid,
+                paymentDate = it.paymentDate, method = it.method, receiptRef = it.receiptRef,
+                collectedByRole = it.collectedByRole, notes = it.notes,
+                updatedAt = it.updatedAt, isDeleted = it.isDeleted,
+                originDevice = it.originDevice, isPendingSync = false
             )
         }
     )
@@ -144,7 +179,8 @@ data class SyncPacket(
                     building = it.building, floor = it.floor, fullName = it.fullName,
                     phone = it.phone, email = it.email, residentType = it.residentType,
                     monthlyFee = it.monthlyFee, moveInDate = it.moveInDate,
-                    notes = it.notes, updatedAt = it.updatedAt, isDeleted = it.isDeleted,
+                    notes = it.notes, colorTagHex = it.colorTagHex,
+                    updatedAt = it.updatedAt, isDeleted = it.isDeleted,
                     originDevice = it.originDevice
                 )
             },
@@ -165,6 +201,27 @@ data class SyncPacket(
                     title = it.title, description = it.description, amount = it.amount,
                     entryDate = it.entryDate, method = it.method, receiptRef = it.receiptRef,
                     recordedByRole = it.recordedByRole, linkedPaymentSyncId = it.linkedPaymentSyncId,
+                    updatedAt = it.updatedAt, isDeleted = it.isDeleted,
+                    originDevice = it.originDevice
+                )
+            },
+            extraAssessments = snapshot.extraAssessments.map {
+                SyncExtraAssessmentDto(
+                    syncId = it.syncId, title = it.title, category = it.category,
+                    urgency = it.urgency, description = it.description,
+                    totalTargetAmount = it.totalTargetAmount, perResidentAmount = it.perResidentAmount,
+                    targetScope = it.targetScope, participantIdsCsv = it.participantIdsCsv,
+                    expenseRecordedInLedger = it.expenseRecordedInLedger,
+                    createdAt = it.createdAt, updatedAt = it.updatedAt,
+                    isDeleted = it.isDeleted, originDevice = it.originDevice
+                )
+            },
+            extraContributions = snapshot.extraContributions.map {
+                SyncExtraContributionDto(
+                    syncId = it.syncId, assessmentSyncId = it.assessmentSyncId,
+                    residentSyncId = it.residentSyncId, amountPaid = it.amountPaid,
+                    paymentDate = it.paymentDate, method = it.method, receiptRef = it.receiptRef,
+                    collectedByRole = it.collectedByRole, notes = it.notes,
                     updatedAt = it.updatedAt, isDeleted = it.isDeleted,
                     originDevice = it.originDevice
                 )

@@ -63,6 +63,19 @@ object Formatters {
             "${money(amountDue, currency)} ($unpaidMonthsLabel). Merci de régulariser auprès du " +
             "syndic ou du gardien. Cordialement."
     }
+
+    fun buildExtraSmsReminder(
+        residentName: String,
+        apartmentNumber: String,
+        residenceName: String,
+        assessmentTitle: String,
+        amountDue: Double,
+        currency: String
+    ): String {
+        return "Bonjour $residentName, dans le cadre de la dépense exceptionnelle « $assessmentTitle » " +
+            "($residenceName), votre quote-part restante pour l'appartement $apartmentNumber est de " +
+            "${money(amountDue, currency)}. Merci de régler auprès du syndic ou du gardien."
+    }
 }
 
 object MonthUtils {

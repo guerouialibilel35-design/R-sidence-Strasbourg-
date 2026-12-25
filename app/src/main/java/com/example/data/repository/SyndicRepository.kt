@@ -2,6 +2,10 @@ package com.example.data.repository
 
 import com.example.data.local.SeedDataProvider
 import com.example.data.local.SyndicDatabase
+import com.example.data.model.ExtraAssessmentEntity
+import com.example.data.model.ExtraCategory
+import com.example.data.model.ExtraContributionEntity
+import com.example.data.model.ExtraUrgency
 import com.example.data.model.LedgerCategory
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.LedgerType
@@ -27,7 +31,35 @@ data class ResidentMonthSummary(
     val statusForMonth: MonthStatus,
     val totalArrears: Double,
     val unpaidMonths: List<String>,
-    val totalPaidAllTime: Double
+    val totalPaidAllTime: Double,
+    // Progression sur 1 année (12 mois de l'année sélectionnée)
+    val selectedYear: Int,
+    val yearPaidAmount: Double,
+    val yearExpectedAmount: Double,
+    val yearPaidMonthsCount: Int,
+    val yearMonthsStatuses: List<Pair<String, MonthStatus>>,
+    val yearProgress: Float
+)
+
+data class ExtraParticipantSummary(
+    val resident: ResidentEntity,
+    val expectedShare: Double,
+    val paidAmount: Double,
+    val remainingAmount: Double,
+    val status: MonthStatus,
+    val contributions: List<ExtraContributionEntity>
+)
+
+data class ExtraAssessmentSummary(
+    val assessment: ExtraAssessmentEntity,
+    val participants: List<ExtraParticipantSummary>,
+    val collectedAmount: Double,
+    val expectedTotal: Double,
+    val remainingAmount: Double,
+    val paidCount: Int,
+    val partialCount: Int,
+    val unpaidCount: Int,
+    val progress: Float
 )
 
 data class MonthlyCashflowPoint(
@@ -46,15 +78,18 @@ data class CategoryBreakdown(
 data class SyncDeltaSnapshot(
     val residents: List<ResidentEntity>,
     val payments: List<PaymentEntity>,
-    val ledgerEntries: List<LedgerEntryEntity>
+    val ledgerEntries: List<LedgerEntryEntity>,
+    val extraAssessments: List<ExtraAssessmentEntity>,
+    val extraContributions: List<ExtraContributionEntity>
 )
 
 data class MergeResult(
     val residentsApplied: Int,
     val paymentsApplied: Int,
-    val ledgerApplied: Int
+    val ledgerApplied: Int,
+    val extrasApplied: Int
 ) {
-    val totalApplied: Int get() = residentsApplied + paymentsApplied + ledgerApplied
+    val totalApplied: Int get() = residentsApplied + paymentsApplied + ledgerApplied + extrasApplied
 }
 
 class SyndicRepository(private val database: SyndicDatabase) {
@@ -62,20 +97,30 @@ class SyndicRepository(private val database: SyndicDatabase) {
     private val residentDao = database.residentDao()
     private val paymentDao = database.paymentDao()
     private val ledgerDao = database.ledgerDao()
+    private val extraAssessmentDao = database.extraAssessmentDao()
+    private val extraContributionDao = database.extraContributionDao()
     private val reminderLogDao = database.reminderLogDao()
     private val syncLogDao = database.syncLogDao()
 
     val residentsFlow: Flow<List<ResidentEntity>> = residentDao.observeActiveResidents()
     val paymentsFlow: Flow<List<PaymentEntity>> = paymentDao.observeActivePayments()
     val ledgerEntriesFlow: Flow<List<LedgerEntryEntity>> = ledgerDao.observeActiveEntries()
+    val extraAssessmentsFlow: Flow<List<ExtraAssessmentEntity>> = extraAssessmentDao.observeActiveAssessments()
+    val extraContributionsFlow: Flow<List<ExtraContributionEntity>> = extraContributionDao.observeActiveContributions()
     val reminderLogsFlow: Flow<List<ReminderLogEntity>> = reminderLogDao.observeLogs()
     val syncLogsFlow: Flow<List<SyncLogEntity>> = syncLogDao.observeLogs()
 
     val pendingSyncCountFlow: Flow<Int> = combine(
-        residentDao.observePendingCount(),
-        paymentDao.observePendingCount(),
-        ledgerDao.observePendingCount()
-    ) { r, p, l -> r + p + l }
+        combine(
+            residentDao.observePendingCount(),
+            paymentDao.observePendingCount(),
+            ledgerDao.observePendingCount()
+        ) { r, p, l -> r + p + l },
+        combine(
+            extraAssessmentDao.observePendingCount(),
+            extraContributionDao.observePendingCount()
+        ) { ea, ec -> ea + ec }
+    ) { base, extras -> base + extras }
 
     suspend fun ensureSeeded(force: Boolean = false) {
         SeedDataProvider.seedIfEmpty(database, forceSeed = force)
@@ -85,6 +130,8 @@ class SyndicRepository(private val database: SyndicDatabase) {
         residentDao.clearAll()
         paymentDao.clearAll()
         ledgerDao.clearAll()
+        extraAssessmentDao.clearAll()
+        extraContributionDao.clearAll()
         reminderLogDao.clearAll()
         syncLogDao.clearAll()
     }
@@ -101,12 +148,13 @@ class SyndicRepository(private val database: SyndicDatabase) {
         monthlyFee: Double,
         moveInDate: String,
         notes: String,
+        colorTagHex: String,
         originRole: UserRole
     ): ResidentEntity {
         val entity = ResidentEntity(
             syncId = existingSyncId ?: UUID.randomUUID().toString(),
             apartmentNumber = apartmentNumber.trim().uppercase(),
-            building = building.trim().ifEmpty { "Bât. A" },
+            building = building.trim().ifEmpty { "Bloc A" },
             floor = floor,
             fullName = fullName.trim(),
             phone = phone.trim(),
@@ -115,6 +163,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
             monthlyFee = monthlyFee.coerceAtLeast(0.0),
             moveInDate = moveInDate.trim().ifEmpty { "2026-01-01" },
             notes = notes.trim(),
+            colorTagHex = colorTagHex.ifBlank { "#0F5C4D" },
             updatedAt = System.currentTimeMillis(),
             isDeleted = false,
             originDevice = originRole.name,
@@ -125,13 +174,14 @@ class SyndicRepository(private val database: SyndicDatabase) {
     }
 
     suspend fun deleteResident(resident: ResidentEntity, originRole: UserRole) {
-        val tombstone = resident.copy(
-            isDeleted = true,
-            updatedAt = System.currentTimeMillis(),
-            originDevice = originRole.name,
-            isPendingSync = true
+        residentDao.upsert(
+            resident.copy(
+                isDeleted = true,
+                updatedAt = System.currentTimeMillis(),
+                originDevice = originRole.name,
+                isPendingSync = true
+            )
         )
-        residentDao.upsert(tombstone)
     }
 
     suspend fun recordPayment(
@@ -163,27 +213,28 @@ class SyndicRepository(private val database: SyndicDatabase) {
         )
         paymentDao.upsert(payment)
 
-        val ledgerEntry = LedgerEntryEntity(
-            syncId = "led-$paymentId",
-            type = LedgerType.RECETTE.name,
-            category = LedgerCategory.COTISATION.name,
-            title = "Cotisation ${resident.apartmentNumber} · ${resident.fullName}",
-            description = buildString {
-                append("Mensualité ${MonthUtils.formatMonthLabel(periodMonth)}")
-                if (notes.isNotBlank()) append(" — ${notes.trim()}")
-            },
-            amount = amountPaid.coerceAtLeast(0.0),
-            entryDate = now,
-            method = method.name,
-            receiptRef = receipt,
-            recordedByRole = collectedByRole.name,
-            linkedPaymentSyncId = paymentId,
-            updatedAt = now,
-            isDeleted = false,
-            originDevice = collectedByRole.name,
-            isPendingSync = true
+        ledgerDao.upsert(
+            LedgerEntryEntity(
+                syncId = "led-$paymentId",
+                type = LedgerType.RECETTE.name,
+                category = LedgerCategory.COTISATION.name,
+                title = "Cotisation ${resident.apartmentNumber} · ${resident.fullName}",
+                description = buildString {
+                    append("Mensualité ${MonthUtils.formatMonthLabel(periodMonth)}")
+                    if (notes.isNotBlank()) append(" — ${notes.trim()}")
+                },
+                amount = amountPaid.coerceAtLeast(0.0),
+                entryDate = now,
+                method = method.name,
+                receiptRef = receipt,
+                recordedByRole = collectedByRole.name,
+                linkedPaymentSyncId = paymentId,
+                updatedAt = now,
+                isDeleted = false,
+                originDevice = collectedByRole.name,
+                isPendingSync = true
+            )
         )
-        ledgerDao.upsert(ledgerEntry)
         return payment
     }
 
@@ -253,6 +304,174 @@ class SyndicRepository(private val database: SyndicDatabase) {
         )
     }
 
+    // --- Cotisations hors mensualités (urgences, citernes d'eau, réparations...) ---
+
+    suspend fun saveExtraAssessment(
+        existing: ExtraAssessmentEntity?,
+        title: String,
+        category: ExtraCategory,
+        urgency: ExtraUrgency,
+        description: String,
+        totalTargetAmount: Double,
+        perResidentAmount: Double,
+        targetScope: String,
+        participantIdsCsv: String,
+        originRole: UserRole
+    ): ExtraAssessmentEntity {
+        val now = System.currentTimeMillis()
+        val entity = ExtraAssessmentEntity(
+            syncId = existing?.syncId ?: UUID.randomUUID().toString(),
+            title = title.trim(),
+            category = category.name,
+            urgency = urgency.name,
+            description = description.trim(),
+            totalTargetAmount = totalTargetAmount.coerceAtLeast(0.0),
+            perResidentAmount = perResidentAmount.coerceAtLeast(0.0),
+            targetScope = targetScope,
+            participantIdsCsv = participantIdsCsv,
+            expenseRecordedInLedger = existing?.expenseRecordedInLedger ?: false,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+            isDeleted = false,
+            originDevice = originRole.name,
+            isPendingSync = true
+        )
+        extraAssessmentDao.upsert(entity)
+        return entity
+    }
+
+    suspend fun toggleExtraUrgency(assessment: ExtraAssessmentEntity, urgency: ExtraUrgency, originRole: UserRole) {
+        extraAssessmentDao.upsert(
+            assessment.copy(
+                urgency = urgency.name,
+                updatedAt = System.currentTimeMillis(),
+                originDevice = originRole.name,
+                isPendingSync = true
+            )
+        )
+    }
+
+    suspend fun deleteExtraAssessment(assessment: ExtraAssessmentEntity, originRole: UserRole) {
+        extraAssessmentDao.upsert(
+            assessment.copy(
+                isDeleted = true,
+                updatedAt = System.currentTimeMillis(),
+                originDevice = originRole.name,
+                isPendingSync = true
+            )
+        )
+    }
+
+    suspend fun recordExtraContribution(
+        assessment: ExtraAssessmentEntity,
+        resident: ResidentEntity,
+        amountPaid: Double,
+        method: PaymentMethod,
+        collectedByRole: UserRole,
+        notes: String
+    ): ExtraContributionEntity {
+        val now = System.currentTimeMillis()
+        val id = UUID.randomUUID().toString()
+        val receipt = "EXT-${resident.apartmentNumber.replace("-", "")}-${(now % 900 + 100)}"
+        val contrib = ExtraContributionEntity(
+            syncId = id,
+            assessmentSyncId = assessment.syncId,
+            residentSyncId = resident.syncId,
+            amountPaid = amountPaid.coerceAtLeast(0.0),
+            paymentDate = now,
+            method = method.name,
+            receiptRef = receipt,
+            collectedByRole = collectedByRole.name,
+            notes = notes.trim(),
+            updatedAt = now,
+            isDeleted = false,
+            originDevice = collectedByRole.name,
+            isPendingSync = true
+        )
+        extraContributionDao.upsert(contrib)
+
+        // Enregistrer automatiquement en recette dans la comptabilité
+        ledgerDao.upsert(
+            LedgerEntryEntity(
+                syncId = "led-$id",
+                type = LedgerType.RECETTE.name,
+                category = LedgerCategory.COTISATION_EXTRA.name,
+                title = "Extra · ${assessment.title} (${resident.apartmentNumber})",
+                description = "${resident.fullName}${if (notes.isNotBlank()) " — ${notes.trim()}" else ""}",
+                amount = amountPaid.coerceAtLeast(0.0),
+                entryDate = now,
+                method = method.name,
+                receiptRef = receipt,
+                recordedByRole = collectedByRole.name,
+                linkedPaymentSyncId = id,
+                updatedAt = now,
+                isDeleted = false,
+                originDevice = collectedByRole.name,
+                isPendingSync = true
+            )
+        )
+        return contrib
+    }
+
+    suspend fun deleteExtraContribution(contrib: ExtraContributionEntity, originRole: UserRole) {
+        val now = System.currentTimeMillis()
+        extraContributionDao.upsert(
+            contrib.copy(
+                isDeleted = true,
+                updatedAt = now,
+                originDevice = originRole.name,
+                isPendingSync = true
+            )
+        )
+        ledgerDao.getByLinkedPaymentId(contrib.syncId)?.let { linked ->
+            ledgerDao.upsert(
+                linked.copy(
+                    isDeleted = true,
+                    updatedAt = now,
+                    originDevice = originRole.name,
+                    isPendingSync = true
+                )
+            )
+        }
+    }
+
+    suspend fun recordExtraExpenseInvoice(
+        assessment: ExtraAssessmentEntity,
+        actualCost: Double,
+        method: PaymentMethod,
+        supplierRef: String,
+        originRole: UserRole
+    ) {
+        val now = System.currentTimeMillis()
+        val cat = ExtraCategory.fromName(assessment.category)
+        ledgerDao.upsert(
+            LedgerEntryEntity(
+                syncId = "exp-ext-${assessment.syncId}",
+                type = LedgerType.DEPENSE.name,
+                category = cat.ledgerCategory.name,
+                title = "Dépense · ${assessment.title}",
+                description = assessment.description.ifBlank { "Dépense hors mensualités (${cat.labelFr})" },
+                amount = actualCost.coerceAtLeast(0.0),
+                entryDate = now,
+                method = method.name,
+                receiptRef = supplierRef.trim(),
+                recordedByRole = originRole.name,
+                updatedAt = now,
+                isDeleted = false,
+                originDevice = originRole.name,
+                isPendingSync = true
+            )
+        )
+        extraAssessmentDao.upsert(
+            assessment.copy(
+                expenseRecordedInLedger = true,
+                updatedAt = now,
+                originDevice = originRole.name,
+                isPendingSync = true
+            )
+        )
+    }
+
     suspend fun logReminder(
         resident: ResidentEntity,
         amountDue: Double,
@@ -300,13 +519,17 @@ class SyndicRepository(private val database: SyndicDatabase) {
             SyncDeltaSnapshot(
                 residents = residentDao.getAllForFullSync(),
                 payments = paymentDao.getAllForFullSync(),
-                ledgerEntries = ledgerDao.getAllForFullSync()
+                ledgerEntries = ledgerDao.getAllForFullSync(),
+                extraAssessments = extraAssessmentDao.getAllForFullSync(),
+                extraContributions = extraContributionDao.getAllForFullSync()
             )
         } else {
             SyncDeltaSnapshot(
                 residents = residentDao.getPending(),
                 payments = paymentDao.getPending(),
-                ledgerEntries = ledgerDao.getPending()
+                ledgerEntries = ledgerDao.getPending(),
+                extraAssessments = extraAssessmentDao.getPending(),
+                extraContributions = extraContributionDao.getPending()
             )
         }
     }
@@ -315,12 +538,15 @@ class SyndicRepository(private val database: SyndicDatabase) {
         if (snapshot.residents.isNotEmpty()) residentDao.markSynced(snapshot.residents.map { it.syncId })
         if (snapshot.payments.isNotEmpty()) paymentDao.markSynced(snapshot.payments.map { it.syncId })
         if (snapshot.ledgerEntries.isNotEmpty()) ledgerDao.markSynced(snapshot.ledgerEntries.map { it.syncId })
+        if (snapshot.extraAssessments.isNotEmpty()) extraAssessmentDao.markSynced(snapshot.extraAssessments.map { it.syncId })
+        if (snapshot.extraContributions.isNotEmpty()) extraContributionDao.markSynced(snapshot.extraContributions.map { it.syncId })
     }
 
     suspend fun mergeIncomingSnapshot(remote: SyncDeltaSnapshot): MergeResult {
         var rApplied = 0
         var pApplied = 0
         var lApplied = 0
+        var eApplied = 0
 
         for (r in remote.residents) {
             val local = residentDao.getById(r.syncId)
@@ -343,6 +569,20 @@ class SyndicRepository(private val database: SyndicDatabase) {
                 lApplied++
             }
         }
-        return MergeResult(rApplied, pApplied, lApplied)
+        for (ea in remote.extraAssessments) {
+            val local = extraAssessmentDao.getById(ea.syncId)
+            if (local == null || ea.updatedAt > local.updatedAt) {
+                extraAssessmentDao.upsert(ea.copy(isPendingSync = false))
+                eApplied++
+            }
+        }
+        for (ec in remote.extraContributions) {
+            val local = extraContributionDao.getById(ec.syncId)
+            if (local == null || ec.updatedAt > local.updatedAt) {
+                extraContributionDao.upsert(ec.copy(isPendingSync = false))
+                eApplied++
+            }
+        }
+        return MergeResult(rApplied, pApplied, lApplied, eApplied)
     }
 }

@@ -4,6 +4,8 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import com.example.data.model.ExtraAssessmentEntity
+import com.example.data.model.ExtraContributionEntity
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.PaymentEntity
 import com.example.data.model.ReminderLogEntity
@@ -45,9 +47,6 @@ interface ResidentDao {
 interface PaymentDao {
     @Query("SELECT * FROM payments WHERE isDeleted = 0 ORDER BY paymentDate DESC")
     fun observeActivePayments(): Flow<List<PaymentEntity>>
-
-    @Query("SELECT * FROM payments WHERE residentSyncId = :residentId AND isDeleted = 0 ORDER BY periodMonth DESC, paymentDate DESC")
-    fun observePaymentsForResident(residentId: String): Flow<List<PaymentEntity>>
 
     @Query("SELECT * FROM payments WHERE syncId = :syncId LIMIT 1")
     suspend fun getById(syncId: String): PaymentEntity?
@@ -104,6 +103,66 @@ interface LedgerDao {
     suspend fun markSynced(ids: List<String>)
 
     @Query("DELETE FROM ledger_entries")
+    suspend fun clearAll()
+}
+
+@Dao
+interface ExtraAssessmentDao {
+    @Query("SELECT * FROM extra_assessments WHERE isDeleted = 0 ORDER BY createdAt DESC")
+    fun observeActiveAssessments(): Flow<List<ExtraAssessmentEntity>>
+
+    @Query("SELECT * FROM extra_assessments WHERE syncId = :syncId LIMIT 1")
+    suspend fun getById(syncId: String): ExtraAssessmentEntity?
+
+    @Query("SELECT * FROM extra_assessments WHERE isPendingSync = 1")
+    suspend fun getPending(): List<ExtraAssessmentEntity>
+
+    @Query("SELECT * FROM extra_assessments")
+    suspend fun getAllForFullSync(): List<ExtraAssessmentEntity>
+
+    @Query("SELECT COUNT(*) FROM extra_assessments WHERE isPendingSync = 1")
+    fun observePendingCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: ExtraAssessmentEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<ExtraAssessmentEntity>)
+
+    @Query("UPDATE extra_assessments SET isPendingSync = 0 WHERE syncId IN (:ids)")
+    suspend fun markSynced(ids: List<String>)
+
+    @Query("DELETE FROM extra_assessments")
+    suspend fun clearAll()
+}
+
+@Dao
+interface ExtraContributionDao {
+    @Query("SELECT * FROM extra_contributions WHERE isDeleted = 0 ORDER BY paymentDate DESC")
+    fun observeActiveContributions(): Flow<List<ExtraContributionEntity>>
+
+    @Query("SELECT * FROM extra_contributions WHERE syncId = :syncId LIMIT 1")
+    suspend fun getById(syncId: String): ExtraContributionEntity?
+
+    @Query("SELECT * FROM extra_contributions WHERE isPendingSync = 1")
+    suspend fun getPending(): List<ExtraContributionEntity>
+
+    @Query("SELECT * FROM extra_contributions")
+    suspend fun getAllForFullSync(): List<ExtraContributionEntity>
+
+    @Query("SELECT COUNT(*) FROM extra_contributions WHERE isPendingSync = 1")
+    fun observePendingCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: ExtraContributionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<ExtraContributionEntity>)
+
+    @Query("UPDATE extra_contributions SET isPendingSync = 0 WHERE syncId IN (:ids)")
+    suspend fun markSynced(ids: List<String>)
+
+    @Query("DELETE FROM extra_contributions")
     suspend fun clearAll()
 }
 

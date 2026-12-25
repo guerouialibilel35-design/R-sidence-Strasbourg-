@@ -20,10 +20,12 @@ import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.VolunteerActivism
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -54,19 +56,25 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.data.model.ExtraAssessmentEntity
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.LedgerType
 import com.example.data.model.PaymentEntity
 import com.example.data.model.ResidentEntity
 import com.example.data.model.SyncTransport
+import com.example.data.repository.ExtraParticipantSummary
 import com.example.data.repository.ResidentMonthSummary
 import com.example.ui.components.AddEditLedgerDialog
 import com.example.ui.components.AddEditResidentDialog
+import com.example.ui.components.AddExtraAssessmentDialog
 import com.example.ui.components.ConfirmDeleteDialog
+import com.example.ui.components.RecordExtraContributionDialog
+import com.example.ui.components.RecordExtraInvoiceDialog
 import com.example.ui.components.RecordPaymentDialog
 import com.example.ui.screens.AccountingScreen
 import com.example.ui.screens.ArrearsScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.ExtraExpensesScreen
 import com.example.ui.screens.ResidentDetailScreen
 import com.example.ui.screens.ResidentsScreen
 import com.example.ui.screens.SettingsScreen
@@ -77,6 +85,7 @@ import com.example.util.NotificationHelper
 private object Routes {
     const val DASHBOARD = "dashboard"
     const val RESIDENTS = "residents"
+    const val EXTRAS = "extras"
     const val ACCOUNTING = "accounting"
     const val SYNC = "sync"
     const val ARREARS = "arrears"
@@ -95,6 +104,7 @@ private data class NavTab(
 private val primaryTabs = listOf(
     NavTab(Routes.DASHBOARD, "Tableau", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard),
     NavTab(Routes.RESIDENTS, "Voisins", Icons.Rounded.Groups, Icons.Outlined.Groups),
+    NavTab(Routes.EXTRAS, "Extras", Icons.Rounded.VolunteerActivism, Icons.Outlined.VolunteerActivism),
     NavTab(Routes.ACCOUNTING, "Compta", Icons.Rounded.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet),
     NavTab(Routes.SYNC, "Sync", Icons.Rounded.Sync, Icons.Outlined.Sync)
 )
@@ -113,11 +123,15 @@ fun SyndicApp(viewModel: SyndicViewModel) {
     var editingResident by remember { mutableStateOf<ResidentEntity?>(null) }
     var paymentTarget by remember { mutableStateOf<Triple<ResidentEntity, String, Double>?>(null) }
     var showLedgerDialog by remember { mutableStateOf<Pair<LedgerType, LedgerEntryEntity?>?>(null) }
+    var showAddExtraDialog by remember { mutableStateOf(false) }
+    var extraContribTarget by remember { mutableStateOf<Pair<ExtraAssessmentEntity, ExtraParticipantSummary>?>(null) }
+    var extraInvoiceTarget by remember { mutableStateOf<ExtraAssessmentEntity?>(null) }
+    var deletingExtra by remember { mutableStateOf<ExtraAssessmentEntity?>(null) }
     var deletingResident by remember { mutableStateOf<ResidentEntity?>(null) }
     var deletingPayment by remember { mutableStateOf<PaymentEntity?>(null) }
     var deletingLedger by remember { mutableStateOf<LedgerEntryEntity?>(null) }
 
-    // Permissions runtime (Bluetooth, Wi-Fi Direct, Notifications)
+    // Permissions runtime
     var pendingSyncAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val syncPermissionsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -149,12 +163,18 @@ fun SyndicApp(viewModel: SyndicViewModel) {
     }
 
     LaunchedEffect(Unit) {
-        viewModel.toastMessage.collect { msg ->
-            snackbarHostState.showSnackbar(msg)
-        }
+        viewModel.toastMessage.collect { msg -> snackbarHostState.showSnackbar(msg) }
     }
 
     val showChrome = currentRoute in primaryTabs.map { it.route }
+
+    fun navigateTab(route: String) {
+        navController.navigate(route) {
+            popUpTo(Routes.DASHBOARD) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
@@ -172,20 +192,13 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                             val selected = currentRoute == tab.route
                             NavigationBarItem(
                                 selected = selected,
-                                onClick = {
-                                    if (!selected) {
-                                        navController.navigate(tab.route) {
-                                            popUpTo(Routes.DASHBOARD) { saveState = true }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    }
-                                },
+                                onClick = { if (!selected) navigateTab(tab.route) },
                                 icon = {
                                     TabIconWithBadge(
                                         tab = tab,
                                         selected = selected,
                                         unpaidCount = state.unpaidResidentsCount,
+                                        activeExtras = state.activeExtrasCount,
                                         pendingSync = state.pendingSyncCount
                                     )
                                 },
@@ -212,20 +225,13 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                             val selected = currentRoute == tab.route
                             NavigationRailItem(
                                 selected = selected,
-                                onClick = {
-                                    if (!selected) {
-                                        navController.navigate(tab.route) {
-                                            popUpTo(Routes.DASHBOARD) { saveState = true }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    }
-                                },
+                                onClick = { if (!selected) navigateTab(tab.route) },
                                 icon = {
                                     TabIconWithBadge(
                                         tab = tab,
                                         selected = selected,
                                         unpaidCount = state.unpaidResidentsCount,
+                                        activeExtras = state.activeExtrasCount,
                                         pendingSync = state.pendingSyncCount
                                     )
                                 },
@@ -237,35 +243,15 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    NavHost(
-                        navController = navController,
-                        startDestination = Routes.DASHBOARD
-                    ) {
+                    NavHost(navController = navController, startDestination = Routes.DASHBOARD) {
                         composable(Routes.DASHBOARD) {
                             DashboardScreen(
                                 state = state,
-                                onOpenResidents = {
-                                    navController.navigate(Routes.RESIDENTS) {
-                                        popUpTo(Routes.DASHBOARD) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
+                                onOpenResidents = { navigateTab(Routes.RESIDENTS) },
+                                onOpenExtras = { navigateTab(Routes.EXTRAS) },
                                 onOpenArrears = { navController.navigate(Routes.ARREARS) },
-                                onOpenAccounting = {
-                                    navController.navigate(Routes.ACCOUNTING) {
-                                        popUpTo(Routes.DASHBOARD) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
-                                onOpenSync = {
-                                    navController.navigate(Routes.SYNC) {
-                                        popUpTo(Routes.DASHBOARD) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
+                                onOpenAccounting = { navigateTab(Routes.ACCOUNTING) },
+                                onOpenSync = { navigateTab(Routes.SYNC) },
                                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                                 onQuickAddExpense = { showLedgerDialog = LedgerType.DEPENSE to null },
                                 onQuickRecordPayment = {
@@ -290,6 +276,7 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                 state = state,
                                 onSearchChange = viewModel::setSearchQuery,
                                 onFilterChange = viewModel::setResidentFilter,
+                                onBuildingFilterChange = viewModel::setBuildingFilter,
                                 onPrevMonth = { viewModel.shiftSelectedMonth(-1) },
                                 onNextMonth = { viewModel.shiftSelectedMonth(1) },
                                 onOpenResidentDetail = { id -> navController.navigate(Routes.residentDetail(id)) },
@@ -304,6 +291,22 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                     editingResident = null
                                     showAddEditResident = true
                                 }
+                            )
+                        }
+
+                        composable(Routes.EXTRAS) {
+                            ExtraExpensesScreen(
+                                state = state,
+                                onAddAssessment = { showAddExtraDialog = true },
+                                onRecordContribution = { assessment, participant ->
+                                    extraContribTarget = assessment to participant
+                                },
+                                onSendSmsReminder = { assessment, participant ->
+                                    viewModel.sendExtraSmsReminder(context, assessment, participant)
+                                },
+                                onRecordInvoice = { assessment -> extraInvoiceTarget = assessment },
+                                onToggleUrgency = { assessment, urgency -> viewModel.toggleExtraUrgency(assessment, urgency) },
+                                onDeleteAssessment = { deletingExtra = it }
                             )
                         }
 
@@ -347,12 +350,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                             ArrearsScreen(
                                 state = state,
                                 onBack = { navController.popBackStack() },
-                                onNotifyAll = {
-                                    withNotifPermission { viewModel.sendGlobalArrearsNotification(context) }
-                                },
-                                onNotifyResident = { summary ->
-                                    withNotifPermission { viewModel.sendReminderNotification(context, summary) }
-                                },
+                                onNotifyAll = { withNotifPermission { viewModel.sendGlobalArrearsNotification(context) } },
+                                onNotifyResident = { summary -> withNotifPermission { viewModel.sendReminderNotification(context, summary) } },
                                 onSmsResident = { summary -> viewModel.openSmsReminder(context, summary) },
                                 onQuickPay = { summary ->
                                     val targetMonth = summary.unpaidMonths.firstOrNull() ?: MonthUtils.currentMonthKey()
@@ -368,9 +367,7 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                 onBack = { navController.popBackStack() },
                                 onSaveResidence = viewModel::updateResidenceSettings,
                                 onUpdateReminders = viewModel::setRemindersConfig,
-                                onTestNotification = {
-                                    withNotifPermission { viewModel.sendGlobalArrearsNotification(context) }
-                                },
+                                onTestNotification = { withNotifPermission { viewModel.sendGlobalArrearsNotification(context) } },
                                 onResetSampleData = viewModel::resetToSampleData,
                                 onClearAllData = viewModel::clearAllResidenceData
                             )
@@ -396,15 +393,11 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                         showAddEditResident = true
                                     },
                                     onDelete = { deletingResident = summary.resident },
-                                    onRecordPaymentForMonth = { mk, amt ->
-                                        paymentTarget = Triple(summary.resident, mk, amt)
-                                    },
+                                    onRecordPaymentForMonth = { mk, amt -> paymentTarget = Triple(summary.resident, mk, amt) },
                                     onDeletePayment = { deletingPayment = it },
                                     onCall = { viewModel.callResident(context, summary.resident.phone) },
                                     onSendSms = { viewModel.openSmsReminder(context, summary) },
-                                    onSendNotification = {
-                                        withNotifPermission { viewModel.sendReminderNotification(context, summary) }
-                                    }
+                                    onSendNotification = { withNotifPermission { viewModel.sendReminderNotification(context, summary) } }
                                 )
                             } else {
                                 LaunchedEffect(residentId) { navController.popBackStack() }
@@ -423,13 +416,53 @@ fun SyndicApp(viewModel: SyndicViewModel) {
             defaultMonthlyFee = state.settings.defaultMonthlyFee,
             currency = state.settings.currencySymbol,
             onDismiss = { showAddEditResident = false; editingResident = null },
-            onSave = { apt, bld, floor, name, phone, email, type, fee, moveIn, notes ->
+            onSave = { apt, bld, floor, name, phone, email, type, fee, moveIn, notes, colorHex ->
                 viewModel.saveResident(
                     editingResident?.syncId, apt, bld, floor, name,
-                    phone, email, type, fee, moveIn, notes
+                    phone, email, type, fee, moveIn, notes, colorHex
                 )
                 showAddEditResident = false
                 editingResident = null
+            }
+        )
+    }
+
+    if (showAddExtraDialog) {
+        AddExtraAssessmentDialog(
+            residents = state.residents,
+            availableBuildings = state.availableBuildings,
+            currency = state.settings.currencySymbol,
+            onDismiss = { showAddExtraDialog = false },
+            onSave = { title, cat, urgency, desc, total, perRes, scope, csv ->
+                viewModel.saveExtraAssessment(null, title, cat, urgency, desc, total, perRes, scope, csv)
+                showAddExtraDialog = false
+            }
+        )
+    }
+
+    extraContribTarget?.let { (assessment, participant) ->
+        RecordExtraContributionDialog(
+            assessmentTitle = assessment.title,
+            resident = participant.resident,
+            expectedShare = participant.expectedShare,
+            remainingAmount = participant.remainingAmount,
+            currency = state.settings.currencySymbol,
+            onDismiss = { extraContribTarget = null },
+            onConfirm = { amt, method, notes ->
+                viewModel.recordExtraContribution(assessment, participant.resident, amt, method, notes)
+                extraContribTarget = null
+            }
+        )
+    }
+
+    extraInvoiceTarget?.let { assessment ->
+        RecordExtraInvoiceDialog(
+            assessment = assessment,
+            currency = state.settings.currencySymbol,
+            onDismiss = { extraInvoiceTarget = null },
+            onConfirm = { cost, method, ref ->
+                viewModel.recordExtraExpenseInvoice(assessment, cost, method, ref)
+                extraInvoiceTarget = null
             }
         )
     }
@@ -457,6 +490,18 @@ fun SyndicApp(viewModel: SyndicViewModel) {
             onSave = { type, category, title, desc, amt, method, ref ->
                 viewModel.saveLedgerEntry(existing, type, category, title, desc, amt, method, ref)
                 showLedgerDialog = null
+            }
+        )
+    }
+
+    deletingExtra?.let { assessment ->
+        ConfirmDeleteDialog(
+            title = "Supprimer cette collecte ?",
+            message = "« ${assessment.title} » sera retirée des cotisations hors mensualités.",
+            onDismiss = { deletingExtra = null },
+            onConfirm = {
+                viewModel.deleteExtraAssessment(assessment)
+                deletingExtra = null
             }
         )
     }
@@ -505,20 +550,18 @@ private fun TabIconWithBadge(
     tab: NavTab,
     selected: Boolean,
     unpaidCount: Int,
+    activeExtras: Int,
     pendingSync: Int
 ) {
     val icon = if (selected) tab.selectedIcon else tab.unselectedIcon
     val badgeValue = when (tab.route) {
         Routes.RESIDENTS -> unpaidCount
+        Routes.EXTRAS -> activeExtras
         Routes.SYNC -> pendingSync
         else -> 0
     }
     if (badgeValue > 0) {
-        BadgedBox(
-            badge = {
-                Badge { Text(badgeValue.toString()) }
-            }
-        ) {
+        BadgedBox(badge = { Badge { Text(badgeValue.toString()) } }) {
             Icon(icon, contentDescription = tab.label)
         }
     } else {

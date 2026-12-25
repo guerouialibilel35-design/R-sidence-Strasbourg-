@@ -217,7 +217,8 @@ class SyncCoordinator(
         _uiState.update { it.copy(isSyncingNow = true) }
         val settings: AppSettings = preferences.settingsFlow.first()
         val snapshot = repository.getSnapshotForSync(fullSync = fullSync)
-        val totalToSend = snapshot.residents.size + snapshot.payments.size + snapshot.ledgerEntries.size
+        val totalToSend = snapshot.residents.size + snapshot.payments.size +
+            snapshot.ledgerEntries.size + snapshot.extraAssessments.size + snapshot.extraContributions.size
 
         if (totalToSend == 0 && !fullSync) {
             _uiState.update { it.copy(isSyncingNow = false) }
@@ -245,7 +246,7 @@ class SyncCoordinator(
                 peerName = peerName,
                 recordsCount = totalToSend,
                 success = true,
-                summary = "$totalToSend enregistrement(s) envoyé(s) (${snapshot.payments.size} paiements)"
+                summary = "$totalToSend élément(s) envoyé(s) (${snapshot.payments.size} mens., ${snapshot.extraContributions.size} extras)"
             )
             _uiState.update {
                 it.copy(

@@ -34,16 +34,17 @@ enum class LedgerType(val labelFr: String) {
 
 enum class LedgerCategory(val labelFr: String, val type: LedgerType) {
     COTISATION("Cotisations", LedgerType.RECETTE),
+    COTISATION_EXTRA("Cotisation exceptionnelle", LedgerType.RECETTE),
     PARKING("Location parking", LedgerType.RECETTE),
     SUBVENTION("Subvention / Fonds", LedgerType.RECETTE),
     AUTRE_RECETTE("Autre recette", LedgerType.RECETTE),
 
     ELECTRICITE("Électricité", LedgerType.DEPENSE),
-    EAU("Eau", LedgerType.DEPENSE),
+    EAU("Eau & Citernes", LedgerType.DEPENSE),
     ASCENSEUR("Ascenseur", LedgerType.DEPENSE),
     NETTOYAGE("Nettoyage", LedgerType.DEPENSE),
     GARDIENNAGE("Gardiennage", LedgerType.DEPENSE),
-    TRAVAUX("Travaux & Entretien", LedgerType.DEPENSE),
+    TRAVAUX("Travaux & Réparations", LedgerType.DEPENSE),
     ASSURANCE("Assurance", LedgerType.DEPENSE),
     ADMINISTRATION("Frais de gestion", LedgerType.DEPENSE),
     AUTRE_DEPENSE("Autre dépense", LedgerType.DEPENSE);
@@ -94,4 +95,81 @@ enum class AccountingFilter(val labelFr: String) {
     TOUT("Tout"),
     RECETTES("Recettes"),
     DEPENSES("Dépenses")
+}
+
+enum class CurrencyOption(
+    val symbol: String,
+    val code: String,
+    val flag: String,
+    val labelFr: String
+) {
+    EUR("€", "EUR", "🇪🇺", "Euro"),
+    DZD("DA", "DZD", "🇩🇿", "Dinar algérien"),
+    MAD("DH", "MAD", "🇲🇦", "Dirham marocain"),
+    TND("DT", "TND", "🇹🇳", "Dinar tunisien"),
+    CHF("CHF", "CHF", "🇨🇭", "Franc suisse"),
+    CAD("CAD", "CAD", "🇨🇦", "Dollar canadien"),
+    USD("$", "USD", "🇺🇸", "Dollar américain"),
+    GBP("£", "GBP", "🇬🇧", "Livre sterling"),
+    XOF("CFA", "XOF", "🇸🇳", "Franc CFA (Ouest)"),
+    XAF("FCFA", "XAF", "🇨🇲", "Franc CFA (Centre)"),
+    TRY("₺", "TRY", "🇹🇷", "Livre turque"),
+    AED("AED", "AED", "🇦🇪", "Dirham émirati");
+
+    val displayBadge: String get() = "$flag $code"
+    val fullLabel: String get() = "$flag $labelFr ($symbol)"
+
+    companion object {
+        fun fromSymbol(symbol: String): CurrencyOption =
+            entries.firstOrNull { it.symbol.equals(symbol, ignoreCase = true) || it.code.equals(symbol, ignoreCase = true) } ?: EUR
+    }
+}
+
+enum class ExtraCategory(val labelFr: String, val emoji: String, val ledgerCategory: LedgerCategory) {
+    CITERNE_EAU("Citerne d'eau", "💧", LedgerCategory.EAU),
+    REPARATION("Réparation urgente", "🔧", LedgerCategory.TRAVAUX),
+    ASCENSEUR("Ascenseur", "🛗", LedgerCategory.ASCENSEUR),
+    TOITURE_FACADE("Toiture / Façade", "🧱", LedgerCategory.TRAVAUX),
+    ELECTRICITE_GROUPE("Électricité / Groupe", "⚡", LedgerCategory.ELECTRICITE),
+    SECURITE("Sécurité / Caméras", "🛡️", LedgerCategory.TRAVAUX),
+    NETTOYAGE("Grand nettoyage", "🧹", LedgerCategory.NETTOYAGE),
+    AUTRE("Autre projet", "📋", LedgerCategory.AUTRE_DEPENSE);
+
+    companion object {
+        fun fromName(name: String): ExtraCategory =
+            entries.firstOrNull { it.name == name } ?: AUTRE
+    }
+}
+
+enum class ExtraUrgency(val labelFr: String) {
+    URGENT("Urgent"),
+    PLANIFIE("En cours"),
+    CLOTURE("Clôturé");
+
+    companion object {
+        fun fromName(name: String): ExtraUrgency =
+            entries.firstOrNull { it.name == name } ?: PLANIFIE
+    }
+}
+
+data class NeighborColorOption(val hex: String, val labelFr: String)
+
+object ResidentColorPalette {
+    val options = listOf(
+        NeighborColorOption("#0F5C4D", "Émeraude"),
+        NeighborColorOption("#0E7490", "Cyan"),
+        NeighborColorOption("#2563EB", "Océan"),
+        NeighborColorOption("#7C3AED", "Prune"),
+        NeighborColorOption("#C026D3", "Fuchsia"),
+        NeighborColorOption("#BE123C", "Rubis"),
+        NeighborColorOption("#C86D3B", "Terracotta"),
+        NeighborColorOption("#B7791F", "Ambre"),
+        NeighborColorOption("#4D7C0F", "Olive"),
+        NeighborColorOption("#475569", "Ardoise")
+    )
+
+    fun labelFor(hex: String): String =
+        options.firstOrNull { it.hex.equals(hex, ignoreCase = true) }?.labelFr ?: "Émeraude"
+
+    fun byIndex(index: Int): String = options[index.mod(options.size)].hex
 }

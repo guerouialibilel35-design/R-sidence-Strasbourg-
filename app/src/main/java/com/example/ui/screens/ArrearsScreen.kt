@@ -159,10 +159,11 @@ fun ArrearsScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
+                                        val tagColor = com.example.ui.components.parseNeighborColor(r.colorTagHex)
                                         CompactTag(
                                             text = r.apartmentNumber,
-                                            containerColor = semantic.overdueContainer,
-                                            contentColor = semantic.overdue,
+                                            containerColor = tagColor.copy(alpha = 0.16f),
+                                            contentColor = tagColor,
                                             monospace = true
                                         )
                                         Text(

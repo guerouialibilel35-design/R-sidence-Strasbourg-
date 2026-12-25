@@ -120,14 +120,17 @@ jobs:
           fi
           SHA1_LINE=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep "SHA1:" | head -n 1 || true)
           echo "$SHA1_LINE"
+          SHA1_PRETTY=$(echo "$SHA1_LINE" | sed 's/.*SHA1:[[:space:]]*//')
           if [ -s app/google-services.json ] && [ -n "$SHA1_LINE" ]; then
-            SHA1_NORM=$(echo "$SHA1_LINE" | sed 's/.*SHA1:[[:space:]]*//' | tr -d ':' | tr '[:upper:]' '[:lower:]')
+            SHA1_NORM=$(echo "$SHA1_PRETTY" | tr -d ':' | tr '[:upper:]' '[:lower:]')
             if python3 -c "import json, sys; d=json.load(open('app/google-services.json')); hashes=[o.get('android_info',{}).get('certificate_hash','').lower() for c in d.get('client',[]) if c['client_info']['android_client_info']['package_name']=='com.aistudio.syndicpro.rkvmtq' for o in c.get('oauth_client',[])]; sys.exit(0 if '$SHA1_NORM' in hashes else 1)"; then
-              echo "- ✅ **Correspondance SHA-1 Google Sign-In** : OK (\`$SHA1_NORM\`)" >> "$GITHUB_STEP_SUMMARY"
+              echo "- ✅ **Correspondance SHA-1 Google Sign-In** : OK (\`$SHA1_PRETTY\`)" >> "$GITHUB_STEP_SUMMARY"
             else
-              echo "::warning::Le SHA-1 de debug.keystore ($SHA1_NORM) ne correspond pas à app/google-services.json. Ajoutez le secret DEBUG_KEYSTORE_BASE64 du projet."
-              echo "- ❌ **Correspondance SHA-1 Google Sign-In** : différente — ajoutez le secret \`DEBUG_KEYSTORE_BASE64\`" >> "$GITHUB_STEP_SUMMARY"
+              echo "::warning::Le SHA-1 de debug.keystore ($SHA1_PRETTY) ne correspond pas à app/google-services.json. Ajoutez ce SHA-1 dans Firebase Console."
+              echo "- ❌ **SHA-1 à copier dans Firebase** : \`$SHA1_PRETTY\` (*Paramètres du projet → \`com.aistudio.syndicpro.rkvmtq\` → Ajouter une empreinte*)" >> "$GITHUB_STEP_SUMMARY"
             fi
+          elif [ -n "$SHA1_PRETTY" ]; then
+            echo "- ℹ️ **SHA-1 de cet APK** : \`$SHA1_PRETTY\`" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Compiler l'APK Debug

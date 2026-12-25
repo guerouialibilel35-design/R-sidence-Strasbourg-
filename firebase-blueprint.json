@@ -1,0 +1,193 @@
+{
+  "entities": {
+    "UserBackupMeta": {
+      "title": "UserBackupMeta",
+      "description": "Metadata and residence settings for a user's cloud backup.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "residenceName": { "type": "string" },
+        "residenceAddress": { "type": "string" },
+        "defaultMonthlyFee": { "type": "number" },
+        "currencySymbol": { "type": "string" },
+        "deviceLabel": { "type": "string" },
+        "recordsCount": { "type": "integer" },
+        "attachmentsCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "residenceName", "createdAt", "updatedAt"]
+    },
+    "Resident": {
+      "title": "Resident",
+      "description": "Neighbor / apartment record with optional tenant name.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "apartmentNumber": { "type": "string" },
+        "building": { "type": "string" },
+        "floor": { "type": "integer" },
+        "fullName": { "type": "string" },
+        "tenantName": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "residentType": { "type": "string", "enum": ["PROPRIETAIRE", "LOCATAIRE"] },
+        "monthlyFee": { "type": "number" },
+        "moveInDate": { "type": "string" },
+        "notes": { "type": "string" },
+        "colorTagHex": { "type": "string" },
+        "deleted": { "type": "boolean" },
+        "originDevice": { "type": "string" },
+        "localUpdatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "apartmentNumber", "fullName", "monthlyFee", "deleted", "localUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Monthly due payment record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "residentSyncId": { "type": "string" },
+        "periodMonth": { "type": "string" },
+        "amountPaid": { "type": "number" },
+        "expectedAmount": { "type": "number" },
+        "paymentDate": { "type": "integer" },
+        "method": { "type": "string" },
+        "receiptRef": { "type": "string" },
+        "collectedByRole": { "type": "string" },
+        "notes": { "type": "string" },
+        "deleted": { "type": "boolean" },
+        "originDevice": { "type": "string" },
+        "localUpdatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "residentSyncId", "periodMonth", "amountPaid", "expectedAmount", "deleted", "localUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Accounting income or expense entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "type": { "type": "string", "enum": ["RECETTE", "DEPENSE"] },
+        "category": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "amount": { "type": "number" },
+        "entryDate": { "type": "integer" },
+        "method": { "type": "string" },
+        "receiptRef": { "type": "string" },
+        "recordedByRole": { "type": "string" },
+        "linkedPaymentSyncId": { "type": "string" },
+        "deleted": { "type": "boolean" },
+        "originDevice": { "type": "string" },
+        "localUpdatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "category", "title", "amount", "deleted", "localUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "ExtraAssessment": {
+      "title": "ExtraAssessment",
+      "description": "Non-monthly emergency assessment (water tanker, repair, etc.).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "category": { "type": "string" },
+        "urgency": { "type": "string" },
+        "description": { "type": "string" },
+        "totalTargetAmount": { "type": "number" },
+        "perResidentAmount": { "type": "number" },
+        "targetScope": { "type": "string" },
+        "participantIdsCsv": { "type": "string" },
+        "expenseRecordedInLedger": { "type": "boolean" },
+        "localCreatedAt": { "type": "integer" },
+        "deleted": { "type": "boolean" },
+        "originDevice": { "type": "string" },
+        "localUpdatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "category", "urgency", "totalTargetAmount", "perResidentAmount", "deleted", "localUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "ExtraContribution": {
+      "title": "ExtraContribution",
+      "description": "Neighbor contribution to an extra assessment.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "assessmentSyncId": { "type": "string" },
+        "residentSyncId": { "type": "string" },
+        "amountPaid": { "type": "number" },
+        "paymentDate": { "type": "integer" },
+        "method": { "type": "string" },
+        "receiptRef": { "type": "string" },
+        "collectedByRole": { "type": "string" },
+        "notes": { "type": "string" },
+        "deleted": { "type": "boolean" },
+        "originDevice": { "type": "string" },
+        "localUpdatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "assessmentSyncId", "residentSyncId", "amountPaid", "deleted", "localUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "Attachment": {
+      "title": "Attachment",
+      "description": "Photo or invoice attachment linked to a resident or ledger entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "ownerType": { "type": "string", "enum": ["RESIDENT", "LEDGER"] },
+        "ownerSyncId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "localFileName": { "type": "string" },
+        "byteSize": { "type": "integer" },
+        "contentBase64": { "type": "string" },
+        "deleted": { "type": "boolean" },
+        "originDevice": { "type": "string" },
+        "localCreatedAt": { "type": "integer" },
+        "localUpdatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "ownerType", "ownerSyncId", "displayName", "mimeType", "localFileName", "deleted", "localUpdatedAt", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserBackupMeta" },
+      "description": "User-scoped backup metadata and residence settings."
+    },
+    "/users/{userId}/residents/{residentId}": {
+      "schema": { "$ref": "#/entities/Resident" },
+      "description": "User-scoped neighbor directory."
+    },
+    "/users/{userId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "User-scoped monthly payments."
+    },
+    "/users/{userId}/ledger_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/LedgerEntry" },
+      "description": "User-scoped building accounting ledger."
+    },
+    "/users/{userId}/extra_assessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/ExtraAssessment" },
+      "description": "User-scoped non-monthly assessments."
+    },
+    "/users/{userId}/extra_contributions/{contribId}": {
+      "schema": { "$ref": "#/entities/ExtraContribution" },
+      "description": "User-scoped contributions to non-monthly assessments."
+    },
+    "/users/{userId}/attachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/Attachment" },
+      "description": "User-scoped compressed photos and invoice attachments."
+    }
+  }
+}

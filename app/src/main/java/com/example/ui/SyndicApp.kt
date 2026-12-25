@@ -56,6 +56,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.cloud.CloudAuthHelper
+import com.example.data.model.AttachmentEntity
 import com.example.data.model.ExtraAssessmentEntity
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.LedgerType
@@ -67,6 +69,7 @@ import com.example.data.repository.ResidentMonthSummary
 import com.example.ui.components.AddEditLedgerDialog
 import com.example.ui.components.AddEditResidentDialog
 import com.example.ui.components.AddExtraAssessmentDialog
+import com.example.ui.components.AttachmentPreviewDialog
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.RecordExtraContributionDialog
 import com.example.ui.components.RecordExtraInvoiceDialog
@@ -130,6 +133,7 @@ fun SyndicApp(viewModel: SyndicViewModel) {
     var deletingResident by remember { mutableStateOf<ResidentEntity?>(null) }
     var deletingPayment by remember { mutableStateOf<PaymentEntity?>(null) }
     var deletingLedger by remember { mutableStateOf<LedgerEntryEntity?>(null) }
+    var previewAttachment by remember { mutableStateOf<AttachmentEntity?>(null) }
 
     // Permissions runtime
     var pendingSyncAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -164,6 +168,13 @@ fun SyndicApp(viewModel: SyndicViewModel) {
 
     LaunchedEffect(Unit) {
         viewModel.toastMessage.collect { msg -> snackbarHostState.showSnackbar(msg) }
+    }
+    LaunchedEffect(Unit) {
+        CloudAuthHelper.attemptAutoSignIn(
+            context = context,
+            scope = this,
+            onAuthSuccess = { user -> viewModel.syncCloudUser(user) }
+        )
     }
 
     val showChrome = currentRoute in primaryTabs.map { it.route }
@@ -342,7 +353,13 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                 },
                                 onDisconnect = viewModel::disconnectPeer,
                                 onTriggerSync = viewModel::triggerManualSync,
-                                onOpenSettings = { navController.navigate(Routes.SETTINGS) }
+                                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                                onCloudSignedIn = viewModel::onCloudUserSignedIn,
+                                onCloudSignedOut = viewModel::onCloudSignedOut,
+                                onCloudAuthError = viewModel::showToast,
+                                onBackupCloudNow = viewModel::backupToCloudNow,
+                                onRestoreCloudNow = viewModel::restoreFromCloudNow,
+                                onToggleAutoCloudBackup = viewModel::setAutoCloudBackupEnabled
                             )
                         }
 
@@ -369,7 +386,13 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                 onUpdateReminders = viewModel::setRemindersConfig,
                                 onTestNotification = { withNotifPermission { viewModel.sendGlobalArrearsNotification(context) } },
                                 onResetSampleData = viewModel::resetToSampleData,
-                                onClearAllData = viewModel::clearAllResidenceData
+                                onClearAllData = viewModel::clearAllResidenceData,
+                                onCloudSignedIn = viewModel::onCloudUserSignedIn,
+                                onCloudSignedOut = viewModel::onCloudSignedOut,
+                                onCloudAuthError = viewModel::showToast,
+                                onBackupCloudNow = viewModel::backupToCloudNow,
+                                onRestoreCloudNow = viewModel::restoreFromCloudNow,
+                                onToggleAutoCloudBackup = viewModel::setAutoCloudBackupEnabled
                             )
                         }
 
@@ -383,9 +406,13 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                 val resPayments = state.payments
                                     .filter { it.residentSyncId == residentId }
                                     .sortedByDescending { it.paymentDate }
+                                val resAttachments = state.attachments.filter {
+                                    !it.isDeleted && it.ownerType == "RESIDENT" && it.ownerSyncId == residentId
+                                }
                                 ResidentDetailScreen(
                                     summary = summary,
                                     payments = resPayments,
+                                    attachments = resAttachments,
                                     currency = state.settings.currencySymbol,
                                     onBack = { navController.popBackStack() },
                                     onEdit = {
@@ -395,6 +422,11 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                     onDelete = { deletingResident = summary.resident },
                                     onRecordPaymentForMonth = { mk, amt -> paymentTarget = Triple(summary.resident, mk, amt) },
                                     onDeletePayment = { deletingPayment = it },
+                                    onAddAttachments = { uris ->
+                                        viewModel.addAttachmentsFromUris("RESIDENT", residentId, uris)
+                                    },
+                                    onPreviewAttachment = { previewAttachment = it },
+                                    onDeleteAttachment = { viewModel.deleteAttachment(it) },
                                     onCall = { viewModel.callResident(context, summary.resident.phone) },
                                     onSendSms = { viewModel.openSmsReminder(context, summary) },
                                     onSendNotification = { withNotifPermission { viewModel.sendReminderNotification(context, summary) } }
@@ -411,15 +443,22 @@ fun SyndicApp(viewModel: SyndicViewModel) {
 
     // --- Modales ---
     if (showAddEditResident) {
+        val currentAtts = editingResident?.let { res ->
+            state.attachments.filter { !it.isDeleted && it.ownerType == "RESIDENT" && it.ownerSyncId == res.syncId }
+        }.orEmpty()
         AddEditResidentDialog(
             existing = editingResident,
+            existingResidents = state.residents,
+            existingAttachments = currentAtts,
             defaultMonthlyFee = state.settings.defaultMonthlyFee,
             currency = state.settings.currencySymbol,
+            onDeleteExistingAttachment = { viewModel.deleteAttachment(it) },
+            onPreviewAttachment = { previewAttachment = it },
             onDismiss = { showAddEditResident = false; editingResident = null },
-            onSave = { apt, bld, floor, name, phone, email, type, fee, moveIn, notes, colorHex ->
+            onSave = { apt, bld, floor, name, tenantName, phone, email, type, fee, moveIn, notes, colorHex, newUris ->
                 viewModel.saveResident(
-                    editingResident?.syncId, apt, bld, floor, name,
-                    phone, email, type, fee, moveIn, notes, colorHex
+                    editingResident?.syncId, apt, bld, floor, name, tenantName,
+                    phone, email, type, fee, moveIn, notes, colorHex, newUris
                 )
                 showAddEditResident = false
                 editingResident = null
@@ -482,15 +521,29 @@ fun SyndicApp(viewModel: SyndicViewModel) {
     }
 
     showLedgerDialog?.let { (initialType, existing) ->
+        val existingAtts = existing?.let { entry ->
+            state.attachments.filter { !it.isDeleted && it.ownerType == "LEDGER" && it.ownerSyncId == entry.syncId }
+        }.orEmpty()
         AddEditLedgerDialog(
             initialType = initialType,
             existing = existing,
+            existingAttachments = existingAtts,
             currency = state.settings.currencySymbol,
+            onDeleteExistingAttachment = { viewModel.deleteAttachment(it) },
+            onPreviewAttachment = { previewAttachment = it },
             onDismiss = { showLedgerDialog = null },
-            onSave = { type, category, title, desc, amt, method, ref ->
-                viewModel.saveLedgerEntry(existing, type, category, title, desc, amt, method, ref)
+            onSave = { type, category, title, desc, amt, method, ref, newUris ->
+                viewModel.saveLedgerEntry(existing, type, category, title, desc, amt, method, ref, newUris)
                 showLedgerDialog = null
             }
+        )
+    }
+
+    previewAttachment?.let { att ->
+        AttachmentPreviewDialog(
+            attachment = att,
+            onDismiss = { previewAttachment = null },
+            onDelete = { viewModel.deleteAttachment(att) }
         )
     }
 

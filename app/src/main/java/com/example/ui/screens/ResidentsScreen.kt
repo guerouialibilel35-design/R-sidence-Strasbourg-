@@ -107,7 +107,7 @@ fun ResidentsScreen(
                 OutlinedTextField(
                     value = state.searchQuery,
                     onValueChange = onSearchChange,
-                    placeholder = { Text("Rechercher (nom, A-101, Bloc B)…") },
+                    placeholder = { Text("Rechercher (nom, locataire, A-101, Bloc B)…") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = "Rechercher") },
                     trailingIcon = {
                         if (state.searchQuery.isNotEmpty()) {
@@ -207,9 +207,13 @@ fun ResidentsScreen(
                 }
             } else {
                 items(state.filteredSummaries, key = { it.resident.syncId }) { summary ->
+                    val attachCount = state.attachments.count {
+                        !it.isDeleted && it.ownerType == "RESIDENT" && it.ownerSyncId == summary.resident.syncId
+                    }
                     ResidentRowCard(
                         summary = summary,
                         currency = currency,
+                        attachmentsCount = attachCount,
                         onClick = { onOpenResidentDetail(summary.resident.syncId) },
                         onQuickPay = { onQuickPay(summary) }
                     )
@@ -235,6 +239,7 @@ fun ResidentsScreen(
 private fun ResidentRowCard(
     summary: ResidentMonthSummary,
     currency: String,
+    attachmentsCount: Int,
     onClick: () -> Unit,
     onQuickPay: () -> Unit
 ) {
@@ -285,6 +290,15 @@ private fun ResidentRowCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (r.tenantName.isNotBlank()) {
+                            Text(
+                                text = "Locataire : ${r.tenantName}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Spacer(modifier = Modifier.height(2.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -300,6 +314,13 @@ private fun ResidentRowCard(
                                 containerColor = MaterialTheme.colorScheme.surfaceVariant,
                                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (attachmentsCount > 0) {
+                                CompactTag(
+                                    text = "📎 $attachmentsCount",
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                    contentColor = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
                     StatusPill(status = summary.statusForMonth)

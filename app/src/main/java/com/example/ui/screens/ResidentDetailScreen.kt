@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,12 +25,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AddCard
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material3.Button
@@ -52,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.AttachmentEntity
 import com.example.data.model.MonthStatus
 import com.example.data.model.PaymentEntity
 import com.example.data.model.PaymentMethod
@@ -60,6 +67,7 @@ import com.example.data.model.ResidentType
 import com.example.data.model.UserRole
 import com.example.data.repository.ResidentMonthSummary
 import com.example.ui.components.AnnualYearProgressStrip
+import com.example.ui.components.AttachmentThumbnailStrip
 import com.example.ui.components.CompactTag
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.SectionHeader
@@ -77,12 +85,16 @@ import java.util.Locale
 fun ResidentDetailScreen(
     summary: ResidentMonthSummary,
     payments: List<PaymentEntity>,
+    attachments: List<AttachmentEntity>,
     currency: String,
     onBack: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onRecordPaymentForMonth: (String, Double) -> Unit,
     onDeletePayment: (PaymentEntity) -> Unit,
+    onAddAttachments: (List<Uri>) -> Unit,
+    onPreviewAttachment: (AttachmentEntity) -> Unit,
+    onDeleteAttachment: (AttachmentEntity) -> Unit,
     onCall: () -> Unit,
     onSendSms: () -> Unit,
     onSendNotification: () -> Unit
@@ -92,6 +104,11 @@ fun ResidentDetailScreen(
     val tagColor = parseNeighborColor(r.colorTagHex)
     val currentMonth = MonthUtils.currentMonthKey()
     val fullYearMonths = (1..12).map { m -> String.format(Locale.US, "%04d-%02d", summary.selectedYear, m) }
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5)
+    ) { uris ->
+        if (uris.isNotEmpty()) onAddAttachments(uris)
+    }
 
     Scaffold(
         topBar = {
@@ -184,8 +201,19 @@ fun ResidentDetailScreen(
                             }
                         }
 
-                        if (r.phone.isNotBlank() || r.email.isNotBlank() || r.notes.isNotBlank()) {
+                        if (r.tenantName.isNotBlank() || r.phone.isNotBlank() || r.email.isNotBlank() || r.notes.isNotBlank()) {
                             Spacer(modifier = Modifier.height(14.dp))
+                            if (r.tenantName.isNotBlank()) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Rounded.Person, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                    Text(
+                                        text = "Locataire : ${r.tenantName}",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                            }
                             if (r.phone.isNotBlank()) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -248,6 +276,56 @@ fun ResidentDetailScreen(
                             FilledTonalButton(onClick = onSendNotification, modifier = Modifier.testTag("detail_notif_button")) {
                                 Icon(Icons.Rounded.NotificationsActive, contentDescription = "Notification rappel", modifier = Modifier.size(18.dp))
                             }
+                        }
+                    }
+                }
+            }
+
+            // Pièces jointes & photos (CNI, bail, justificatifs...)
+            item {
+                SyndicCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Pièces jointes & photos (${attachments.size})",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = "Pièce d'identité, contrat de bail, état des lieux…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier.testTag("detail_add_photo_button")
+                            ) {
+                                Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Ajouter")
+                            }
+                        }
+                        if (attachments.isEmpty()) {
+                            Text(
+                                text = "Aucune photo ajoutée pour ce voisin.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            AttachmentThumbnailStrip(
+                                existingAttachments = attachments,
+                                onPreviewExisting = onPreviewAttachment,
+                                onRemoveExisting = onDeleteAttachment
+                            )
                         }
                     }
                 }

@@ -6,10 +6,12 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.cloud.CloudBackupRepository
 import com.example.data.local.AppPreferences
 import com.example.data.local.AppSettings
 import com.example.data.local.SyndicDatabase
 import com.example.data.model.AccountingFilter
+import com.example.data.model.AttachmentEntity
 import com.example.data.model.ExtraAssessmentEntity
 import com.example.data.model.ExtraCategory
 import com.example.data.model.ExtraContributionEntity
@@ -36,9 +38,13 @@ import com.example.data.repository.SyndicRepository
 import com.example.sync.PeerDevice
 import com.example.sync.SyncCoordinator
 import com.example.sync.SyncUiState
+import com.example.util.AttachmentStorage
 import com.example.util.Formatters
 import com.example.util.MonthUtils
 import com.example.util.NotificationHelper
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -77,8 +83,15 @@ data class SyndicUiState(
     val activeExtrasCount: Int = 0,
     val reminderLogs: List<ReminderLogEntity> = emptyList(),
     val syncLogs: List<SyncLogEntity> = emptyList(),
+    val attachments: List<AttachmentEntity> = emptyList(),
     val pendingSyncCount: Int = 0,
     val syncState: SyncUiState = SyncUiState(),
+    // Sauvegarde Cloud (Compte Google + Firestore)
+    val cloudUserEmail: String? = null,
+    val cloudUserDisplayName: String? = null,
+    val isCloudSignedIn: Boolean = false,
+    val isCloudBusy: Boolean = false,
+    val cloudStatusMessage: String? = null,
     // KPI du tableau de bord
     val netBalance: Double = 0.0,
     val totalIncomeAllTime: Double = 0.0,
@@ -102,6 +115,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
     private val database = SyndicDatabase.getInstance(application)
     private val preferences = AppPreferences(application)
     private val repository = SyndicRepository(database)
+    private val cloudBackupRepo = CloudBackupRepository(application)
     val syncCoordinator = SyncCoordinator(application, repository, preferences)
 
     private val _selectedMonthKey = MutableStateFlow(MonthUtils.currentMonthKey())
@@ -110,12 +124,14 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
     private val _selectedBuilding = MutableStateFlow<String?>(null)
     private val _accountingFilter = MutableStateFlow(AccountingFilter.TOUT)
     private val _isReady = MutableStateFlow(false)
+    private val _cloudState = MutableStateFlow(CloudUiState())
 
     private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastMessage: SharedFlow<String> = _toastMessage.asSharedFlow()
 
     init {
         NotificationHelper.ensureChannels(application)
+        syncCloudUser(runCatching { Firebase.auth.currentUser }.getOrNull())
         viewModelScope.launch {
             val prefs = preferences.settingsFlow.first()
             repository.ensureSeeded(force = false)
@@ -158,14 +174,20 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
     private val auxFlow = combine(
         repository.reminderLogsFlow,
         repository.syncLogsFlow,
-        syncCoordinator.uiState
-    ) { reminders, syncLogs, syncState ->
-        Triple(reminders, syncLogs, syncState)
+        syncCoordinator.uiState,
+        repository.attachmentsFlow,
+        _cloudState
+    ) { reminders, syncLogs, syncState, attachments, cloud ->
+        AuxBundle(reminders, syncLogs, syncState, attachments, cloud)
     }
 
     val uiState: StateFlow<SyndicUiState> = combine(baseDataFlow, filterFlow, extrasFlow, auxFlow) { base, filters, extras, aux ->
         val (extraAssessments, extraContributions, isReady) = extras
-        val (reminders, syncLogs, syncState) = aux
+        val reminders = aux.reminders
+        val syncLogs = aux.syncLogs
+        val syncState = aux.syncState
+        val attachments = aux.attachments
+        val cloud = aux.cloud
 
         val currentMonth = MonthUtils.currentMonthKey()
         val selectedYear = MonthUtils.parseMonthKey(base.selectedMonthKey).first
@@ -244,6 +266,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             val matchesBuilding = activeBuildingFilter == null || summary.resident.building == activeBuildingFilter
             val matchesQuery = q.isEmpty() ||
                 summary.resident.fullName.lowercase(Locale.FRENCH).contains(q) ||
+                summary.resident.tenantName.lowercase(Locale.FRENCH).contains(q) ||
                 summary.resident.apartmentNumber.lowercase(Locale.FRENCH).contains(q) ||
                 summary.resident.building.lowercase(Locale.FRENCH).contains(q)
             val matchesStatus = when (filters.residentFilter) {
@@ -385,8 +408,14 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             activeExtrasCount = extraSummaries.count { it.assessment.urgency != ExtraUrgency.CLOTURE.name },
             reminderLogs = reminders,
             syncLogs = syncLogs,
+            attachments = attachments,
             pendingSyncCount = filters.pendingCount,
             syncState = syncState,
+            cloudUserEmail = cloud.email,
+            cloudUserDisplayName = cloud.displayName,
+            isCloudSignedIn = cloud.isSignedIn,
+            isCloudBusy = cloud.isBusy,
+            cloudStatusMessage = cloud.statusMessage,
             netBalance = totalIncomeAll - totalExpenseAll,
             totalIncomeAllTime = totalIncomeAll,
             totalExpenseAllTime = totalExpenseAll,
@@ -425,24 +454,83 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         building: String,
         floor: Int,
         fullName: String,
+        tenantName: String,
         phone: String,
         email: String,
         residentType: ResidentType,
         monthlyFee: Double,
         moveInDate: String,
         notes: String,
-        colorTagHex: String
+        colorTagHex: String,
+        newAttachmentUris: List<Uri> = emptyList()
     ) {
         viewModelScope.launch {
             val role = uiState.value.settings.userRole
-            repository.saveResident(
-                existingSyncId, apartmentNumber, building, floor, fullName,
+            val saved = repository.saveResident(
+                existingSyncId, apartmentNumber, building, floor, fullName, tenantName,
                 phone, email, residentType, monthlyFee, moveInDate, notes, colorTagHex, role
             )
+            var attachedCount = 0
+            for (uri in newAttachmentUris) {
+                val res = AttachmentStorage.importFromUri(
+                    context = getApplication(),
+                    uri = uri,
+                    ownerType = "RESIDENT",
+                    ownerSyncId = saved.syncId,
+                    originRole = role
+                )
+                res.onSuccess {
+                    repository.saveAttachment(it)
+                    attachedCount++
+                }.onFailure { err ->
+                    _toastMessage.tryEmit(err.message ?: "Impossible d'ajouter une pièce jointe.")
+                }
+            }
             syncCoordinator.notifyLocalChange()
+            maybeAutoCloudBackup()
             _toastMessage.tryEmit(
-                if (existingSyncId == null) "Voisin ajouté et enregistré hors ligne." else "Fiche voisin mise à jour."
+                buildString {
+                    append(if (existingSyncId == null) "Voisin ajouté hors ligne." else "Fiche voisin mise à jour.")
+                    if (attachedCount > 0) append(" ($attachedCount photo(s)/pièce(s) jointe(s))")
+                }
             )
+        }
+    }
+
+    fun addAttachmentsFromUris(ownerType: String, ownerSyncId: String, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val role = uiState.value.settings.userRole
+            var added = 0
+            for (uri in uris) {
+                val res = AttachmentStorage.importFromUri(
+                    context = getApplication(),
+                    uri = uri,
+                    ownerType = ownerType,
+                    ownerSyncId = ownerSyncId,
+                    originRole = role
+                )
+                res.onSuccess {
+                    repository.saveAttachment(it)
+                    added++
+                }.onFailure { err ->
+                    _toastMessage.tryEmit(err.message ?: "Fichier refusé.")
+                }
+            }
+            if (added > 0) {
+                syncCoordinator.notifyLocalChange()
+                maybeAutoCloudBackup()
+                _toastMessage.tryEmit("$added pièce(s) jointe(s) ajoutée(s) et prête(s) à synchroniser.")
+            }
+        }
+    }
+
+    fun deleteAttachment(attachment: AttachmentEntity) {
+        viewModelScope.launch {
+            repository.deleteAttachment(attachment, uiState.value.settings.userRole)
+            syncCoordinator.notifyLocalChange()
+            maybeAutoCloudBackup()
+            _toastMessage.tryEmit("Pièce jointe supprimée.")
         }
     }
 
@@ -588,13 +676,36 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         description: String,
         amount: Double,
         method: PaymentMethod,
-        receiptRef: String
+        receiptRef: String,
+        newAttachmentUris: List<Uri> = emptyList()
     ) {
         viewModelScope.launch {
             val role = uiState.value.settings.userRole
-            repository.saveLedgerEntry(existing, type, category, title, description, amount, method, receiptRef, role)
+            val saved = repository.saveLedgerEntry(existing, type, category, title, description, amount, method, receiptRef, role)
+            var attachedCount = 0
+            for (uri in newAttachmentUris) {
+                val res = AttachmentStorage.importFromUri(
+                    context = getApplication(),
+                    uri = uri,
+                    ownerType = "LEDGER",
+                    ownerSyncId = saved.syncId,
+                    originRole = role
+                )
+                res.onSuccess {
+                    repository.saveAttachment(it)
+                    attachedCount++
+                }.onFailure { err ->
+                    _toastMessage.tryEmit(err.message ?: "Pièce jointe refusée.")
+                }
+            }
             syncCoordinator.notifyLocalChange()
-            _toastMessage.tryEmit(if (type == LedgerType.RECETTE) "Recette enregistrée." else "Dépense enregistrée.")
+            maybeAutoCloudBackup()
+            _toastMessage.tryEmit(
+                buildString {
+                    append(if (type == LedgerType.RECETTE) "Recette enregistrée." else "Dépense enregistrée.")
+                    if (attachedCount > 0) append(" ($attachedCount justificatif(s) joint(s))")
+                }
+            )
         }
     }
 
@@ -698,6 +809,119 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { preferences.setAutoSyncEnabled(enabled) }
     }
 
+    fun setAutoCloudBackupEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setAutoCloudBackupEnabled(enabled) }
+    }
+
+    // --- Sauvegarde Cloud (Compte Google + Firestore) ---
+    fun syncCloudUser(user: FirebaseUser?) {
+        _cloudState.value = _cloudState.value.copy(
+            isSignedIn = user != null,
+            email = user?.email,
+            displayName = user?.displayName,
+            statusMessage = if (user != null) {
+                "Connecté : ${user.email ?: user.displayName ?: "Compte Google"}"
+            } else {
+                "Non connecté · Activez le compte Google pour sauvegarder en ligne."
+            }
+        )
+    }
+
+    fun onCloudUserSignedIn(user: FirebaseUser) {
+        syncCloudUser(user)
+        _toastMessage.tryEmit("Connecté au compte Google (${user.email ?: "OK"}).")
+    }
+
+    fun onCloudSignedOut() {
+        syncCloudUser(null)
+        _toastMessage.tryEmit("Compte Google déconnecté.")
+    }
+
+    fun showToast(message: String) {
+        _toastMessage.tryEmit(message)
+    }
+
+    private fun maybeAutoCloudBackup() {
+        viewModelScope.launch {
+            val user = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return@launch
+            val settings = preferences.settingsFlow.first()
+            if (!settings.autoCloudBackupEnabled || _cloudState.value.isBusy) return@launch
+            val snapshot = repository.getSnapshotForSync(fullSync = true)
+            cloudBackupRepo.uploadFullBackup(snapshot, settings).onSuccess { stats ->
+                preferences.setLastCloudBackupTimestamp(stats.backupTimestamp)
+                _cloudState.value = _cloudState.value.copy(
+                    isSignedIn = true,
+                    email = user.email,
+                    displayName = user.displayName,
+                    statusMessage = "Sauvegarde auto effectuée (${stats.recordsUploaded} fiches, ${stats.attachmentsUploaded} pièces)"
+                )
+            }
+        }
+    }
+
+    fun backupToCloudNow() {
+        if (runCatching { Firebase.auth.currentUser }.getOrNull() == null) {
+            _toastMessage.tryEmit("Connectez-vous d'abord avec Google.")
+            return
+        }
+        viewModelScope.launch {
+            _cloudState.value = _cloudState.value.copy(isBusy = true, statusMessage = "Sauvegarde en ligne en cours…")
+            val settings = preferences.settingsFlow.first()
+            val snapshot = repository.getSnapshotForSync(fullSync = true)
+            val result = cloudBackupRepo.uploadFullBackup(snapshot, settings)
+            result.onSuccess { stats ->
+                preferences.setLastCloudBackupTimestamp(stats.backupTimestamp)
+                val extraNote = if (stats.skippedLargeAttachments > 0) {
+                    " · ${stats.skippedLargeAttachments} fichier(s) trop lourd(s) ignoré(s)"
+                } else ""
+                val msg = "Sauvegardé : ${stats.recordsUploaded} fiches, ${stats.attachmentsUploaded} pièce(s)$extraNote."
+                _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = msg)
+                _toastMessage.tryEmit(msg)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Échec de la sauvegarde cloud."
+                _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = msg)
+                _toastMessage.tryEmit(msg)
+            }
+        }
+    }
+
+    fun restoreFromCloudNow() {
+        if (runCatching { Firebase.auth.currentUser }.getOrNull() == null) {
+            _toastMessage.tryEmit("Connectez-vous d'abord avec Google.")
+            return
+        }
+        viewModelScope.launch {
+            _cloudState.value = _cloudState.value.copy(isBusy = true, statusMessage = "Restauration depuis le cloud…")
+            val result = cloudBackupRepo.downloadFullBackup()
+            result.onSuccess { payload ->
+                var filesRestored = 0
+                for (att in payload.snapshot.attachments.filter { !it.isDeleted }) {
+                    val b64 = payload.attachmentsBase64[att.syncId] ?: continue
+                    val written = AttachmentStorage.writeBase64FromSync(getApplication(), att.localFileName, b64)
+                    if (written != null) filesRestored++
+                }
+                val merged = repository.mergeIncomingSnapshot(payload.snapshot)
+                val curSettings = preferences.settingsFlow.first()
+                if (!payload.residenceName.isNullOrBlank()) {
+                    preferences.updateResidenceInfo(
+                        name = payload.residenceName,
+                        address = payload.residenceAddress ?: curSettings.residenceAddress,
+                        defaultFee = payload.defaultMonthlyFee ?: curSettings.defaultMonthlyFee,
+                        currency = payload.currencySymbol ?: curSettings.currencySymbol
+                    )
+                }
+                preferences.setLastCloudBackupTimestamp(System.currentTimeMillis())
+                val msg = "Restauré : ${merged.totalApplied} mise(s) à jour, $filesRestored pièce(s)/photo(s)."
+                _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = msg)
+                _toastMessage.tryEmit(msg)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Échec de la restauration cloud."
+                _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = msg)
+                _toastMessage.tryEmit(msg)
+            }
+        }
+    }
+
     fun setRemindersConfig(enabled: Boolean, dayOfMonth: Int) {
         viewModelScope.launch {
             preferences.setRemindersConfig(enabled, dayOfMonth)
@@ -739,5 +963,21 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         val selectedBuilding: String?,
         val accountingFilter: AccountingFilter,
         val pendingCount: Int
+    )
+
+    private data class AuxBundle(
+        val reminders: List<ReminderLogEntity>,
+        val syncLogs: List<SyncLogEntity>,
+        val syncState: SyncUiState,
+        val attachments: List<AttachmentEntity>,
+        val cloud: CloudUiState
+    )
+
+    private data class CloudUiState(
+        val isSignedIn: Boolean = false,
+        val email: String? = null,
+        val displayName: String? = null,
+        val isBusy: Boolean = false,
+        val statusMessage: String? = null
     )
 }

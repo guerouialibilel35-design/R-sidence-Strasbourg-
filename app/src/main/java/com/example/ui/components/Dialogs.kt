@@ -1,5 +1,9 @@
 package com.example.ui.components
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -12,20 +16,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddAPhoto
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +51,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AttachmentEntity
 import com.example.data.model.ExtraAssessmentEntity
 import com.example.data.model.ExtraCategory
 import com.example.data.model.ExtraUrgency
@@ -48,33 +62,55 @@ import com.example.data.model.PaymentMethod
 import com.example.data.model.ResidentColorPalette
 import com.example.data.model.ResidentEntity
 import com.example.data.model.ResidentType
+import com.example.util.AttachmentStorage
 import com.example.util.Formatters
 import com.example.util.MonthUtils
 
 @Composable
 fun AddEditResidentDialog(
     existing: ResidentEntity? = null,
+    existingResidents: List<ResidentEntity> = emptyList(),
+    existingAttachments: List<AttachmentEntity> = emptyList(),
     defaultMonthlyFee: Double,
     currency: String,
+    onDeleteExistingAttachment: (AttachmentEntity) -> Unit = {},
+    onPreviewAttachment: (AttachmentEntity) -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (
         apartmentNumber: String,
         building: String,
         floor: Int,
         fullName: String,
+        tenantName: String,
         phone: String,
         email: String,
         residentType: ResidentType,
         monthlyFee: Double,
         moveInDate: String,
         notes: String,
-        colorTagHex: String
+        colorTagHex: String,
+        newAttachmentUris: List<Uri>
     ) -> Unit
 ) {
-    var apt by remember { mutableStateOf(existing?.apartmentNumber ?: "") }
     var building by remember { mutableStateOf(existing?.building ?: "Bloc A") }
     var floorText by remember { mutableStateOf(existing?.floor?.toString() ?: "1") }
+    val suggestedApt = remember(existingResidents, building, floorText) {
+        AttachmentStorage.suggestNextApartmentNumber(
+            residents = existingResidents,
+            building = building,
+            floor = floorText.toIntOrNull() ?: 1
+        )
+    }
+    var aptManuallyEdited by remember { mutableStateOf(existing != null) }
+    var apt by remember { mutableStateOf(existing?.apartmentNumber ?: suggestedApt) }
+    LaunchedEffect(suggestedApt, existing, aptManuallyEdited) {
+        if (existing == null && !aptManuallyEdited) {
+            apt = suggestedApt
+        }
+    }
+
     var fullName by remember { mutableStateOf(existing?.fullName ?: "") }
+    var tenantName by remember { mutableStateOf(existing?.tenantName ?: "") }
     var phone by remember { mutableStateOf(existing?.phone ?: "") }
     var email by remember { mutableStateOf(existing?.email ?: "") }
     var residentType by remember {
@@ -85,6 +121,13 @@ fun AddEditResidentDialog(
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
     var colorTagHex by remember { mutableStateOf(existing?.colorTagHex ?: ResidentColorPalette.options.first().hex) }
     var showError by remember { mutableStateOf(false) }
+
+    val pendingUris = remember { mutableStateListOf<Uri>() }
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5)
+    ) { uris ->
+        uris.forEach { uri -> if (uri !in pendingUris) pendingUris.add(uri) }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -104,17 +147,29 @@ fun AddEditResidentDialog(
                 OutlinedTextField(
                     value = fullName,
                     onValueChange = { fullName = it; showError = false },
-                    label = { Text("Nom complet *") },
+                    label = { Text("Nom du propriétaire / voisin *") },
                     singleLine = true,
                     isError = showError && fullName.isBlank(),
                     modifier = Modifier.fillMaxWidth().testTag("resident_name_input")
                 )
+                OutlinedTextField(
+                    value = tenantName,
+                    onValueChange = { tenantName = it },
+                    label = { Text("Nom du locataire (optionnel)") },
+                    placeholder = { Text("Ex : M. Karim Benali") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("resident_tenant_input")
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = apt,
-                        onValueChange = { apt = it; showError = false },
+                        onValueChange = {
+                            apt = it
+                            aptManuallyEdited = true
+                            showError = false
+                        },
                         label = { Text("N° Appt *") },
-                        placeholder = { Text("A-101") },
+                        placeholder = { Text(suggestedApt) },
                         singleLine = true,
                         isError = showError && apt.isBlank(),
                         modifier = Modifier.weight(1f).testTag("resident_apt_input")
@@ -126,6 +181,23 @@ fun AddEditResidentDialog(
                         placeholder = { Text("Bloc A") },
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("resident_block_input")
+                    )
+                }
+                if (existing == null) {
+                    AssistChip(
+                        onClick = {
+                            apt = suggestedApt
+                            aptManuallyEdited = false
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.AutoAwesome,
+                                contentDescription = "Suggestion automatique",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text("Suggestion auto : $suggestedApt") },
+                        modifier = Modifier.testTag("apt_auto_suggestion_chip")
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -195,6 +267,30 @@ fun AddEditResidentDialog(
                     maxLines = 3,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                Text(
+                    text = "Pièces jointes & photos (CNI, bail…)",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                OutlinedButton(
+                    onClick = {
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("resident_add_photos_button")
+                ) {
+                    Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Ajouter des photos")
+                }
+                AttachmentThumbnailStrip(
+                    existingAttachments = existingAttachments,
+                    pendingUris = pendingUris,
+                    onPreviewExisting = onPreviewAttachment,
+                    onRemoveExisting = onDeleteExistingAttachment,
+                    onRemovePendingUri = { pendingUris.remove(it) }
+                )
             }
         },
         confirmButton = {
@@ -205,8 +301,9 @@ fun AddEditResidentDialog(
                     } else {
                         val fee = feeText.toDoubleOrNull() ?: defaultMonthlyFee
                         onSave(
-                            apt, building, floorText.toIntOrNull() ?: 0, fullName,
-                            phone, email, residentType, fee, moveInDate, notes, colorTagHex
+                            apt, building, floorText.toIntOrNull() ?: 0, fullName, tenantName.trim(),
+                            phone, email, residentType, fee, moveInDate, notes, colorTagHex,
+                            pendingUris.toList()
                         )
                     }
                 },
@@ -676,7 +773,10 @@ fun RecordPaymentDialog(
 fun AddEditLedgerDialog(
     initialType: LedgerType = LedgerType.DEPENSE,
     existing: LedgerEntryEntity? = null,
+    existingAttachments: List<AttachmentEntity> = emptyList(),
     currency: String,
+    onDeleteExistingAttachment: (AttachmentEntity) -> Unit = {},
+    onPreviewAttachment: (AttachmentEntity) -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (
         type: LedgerType,
@@ -685,7 +785,8 @@ fun AddEditLedgerDialog(
         description: String,
         amount: Double,
         method: PaymentMethod,
-        receiptRef: String
+        receiptRef: String,
+        newAttachmentUris: List<Uri>
     ) -> Unit
 ) {
     var type by remember { mutableStateOf(existing?.let { LedgerType.fromName(it.type) } ?: initialType) }
@@ -702,6 +803,18 @@ fun AddEditLedgerDialog(
     var method by remember { mutableStateOf(existing?.let { PaymentMethod.fromName(it.method) } ?: PaymentMethod.VIREMENT) }
     var receiptRef by remember { mutableStateOf(existing?.receiptRef ?: "") }
     var showError by remember { mutableStateOf(false) }
+
+    val pendingUris = remember { mutableStateListOf<Uri>() }
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5)
+    ) { uris ->
+        uris.forEach { uri -> if (uri !in pendingUris) pendingUris.add(uri) }
+    }
+    val docPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && uri !in pendingUris) pendingUris.add(uri)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -775,6 +888,45 @@ fun AddEditLedgerDialog(
                     maxLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                Text(
+                    text = "Justificatifs (facture, bon d'achat…)",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier.weight(1f).testTag("ledger_add_photo_button")
+                    ) {
+                        Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Photo")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            docPickerLauncher.launch(arrayOf("image/*", "application/pdf"))
+                        },
+                        modifier = Modifier.weight(1f).testTag("ledger_add_doc_button")
+                    ) {
+                        Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("PDF / Doc")
+                    }
+                }
+                AttachmentThumbnailStrip(
+                    existingAttachments = existingAttachments,
+                    pendingUris = pendingUris,
+                    onPreviewExisting = onPreviewAttachment,
+                    onRemoveExisting = onDeleteExistingAttachment,
+                    onRemovePendingUri = { pendingUris.remove(it) }
+                )
             }
         },
         confirmButton = {
@@ -782,7 +934,7 @@ fun AddEditLedgerDialog(
                 onClick = {
                     val amt = amountText.toDoubleOrNull() ?: 0.0
                     if (title.isBlank() || amt <= 0.0) showError = true
-                    else onSave(type, category, title, description, amt, method, receiptRef)
+                    else onSave(type, category, title, description, amt, method, receiptRef, pendingUris.toList())
                 },
                 modifier = Modifier.testTag("save_ledger_button")
             ) { Text("Enregistrer") }

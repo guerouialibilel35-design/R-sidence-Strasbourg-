@@ -27,9 +27,11 @@ data class AppSettings(
     val deviceLabel: String = Build.MODEL ?: "Smartphone Android",
     val preferredTransport: SyncTransport = SyncTransport.BLUETOOTH,
     val autoSyncEnabled: Boolean = true,
+    val autoCloudBackupEnabled: Boolean = true,
     val remindersEnabled: Boolean = true,
     val reminderDayOfMonth: Int = 5,
     val lastSyncTimestamp: Long = 0L,
+    val lastCloudBackupTimestamp: Long = 0L,
     val hasSeededOnce: Boolean = false
 )
 
@@ -44,9 +46,11 @@ class AppPreferences(private val context: Context) {
         val DEVICE_LABEL = stringPreferencesKey("device_label")
         val PREFERRED_TRANSPORT = stringPreferencesKey("preferred_transport")
         val AUTO_SYNC_ENABLED = booleanPreferencesKey("auto_sync_enabled")
+        val AUTO_CLOUD_BACKUP_ENABLED = booleanPreferencesKey("auto_cloud_backup_enabled")
         val REMINDERS_ENABLED = booleanPreferencesKey("reminders_enabled")
         val REMINDER_DAY = intPreferencesKey("reminder_day")
         val LAST_SYNC_TS = longPreferencesKey("last_sync_ts")
+        val LAST_CLOUD_BACKUP_TS = longPreferencesKey("last_cloud_backup_ts")
         val HAS_SEEDED_ONCE = booleanPreferencesKey("has_seeded_once")
     }
 
@@ -60,9 +64,11 @@ class AppPreferences(private val context: Context) {
             deviceLabel = prefs[Keys.DEVICE_LABEL] ?: (Build.MODEL ?: "Smartphone Android"),
             preferredTransport = SyncTransport.fromName(prefs[Keys.PREFERRED_TRANSPORT] ?: SyncTransport.BLUETOOTH.name),
             autoSyncEnabled = prefs[Keys.AUTO_SYNC_ENABLED] ?: true,
+            autoCloudBackupEnabled = prefs[Keys.AUTO_CLOUD_BACKUP_ENABLED] ?: true,
             remindersEnabled = prefs[Keys.REMINDERS_ENABLED] ?: true,
             reminderDayOfMonth = prefs[Keys.REMINDER_DAY] ?: 5,
             lastSyncTimestamp = prefs[Keys.LAST_SYNC_TS] ?: 0L,
+            lastCloudBackupTimestamp = prefs[Keys.LAST_CLOUD_BACKUP_TS] ?: 0L,
             hasSeededOnce = prefs[Keys.HAS_SEEDED_ONCE] ?: false
         )
     }
@@ -92,6 +98,10 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.AUTO_SYNC_ENABLED] = enabled }
     }
 
+    suspend fun setAutoCloudBackupEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_CLOUD_BACKUP_ENABLED] = enabled }
+    }
+
     suspend fun setRemindersConfig(enabled: Boolean, dayOfMonth: Int) {
         context.dataStore.edit {
             it[Keys.REMINDERS_ENABLED] = enabled
@@ -101,6 +111,10 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setLastSyncTimestamp(ts: Long) {
         context.dataStore.edit { it[Keys.LAST_SYNC_TS] = ts }
+    }
+
+    suspend fun setLastCloudBackupTimestamp(ts: Long) {
+        context.dataStore.edit { it[Keys.LAST_CLOUD_BACKUP_TS] = ts }
     }
 
     suspend fun markSeededOnce() {

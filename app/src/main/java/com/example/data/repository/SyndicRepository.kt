@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import com.example.data.local.SeedDataProvider
 import com.example.data.local.SyndicDatabase
+import com.example.data.model.AttachmentEntity
 import com.example.data.model.ExtraAssessmentEntity
 import com.example.data.model.ExtraCategory
 import com.example.data.model.ExtraContributionEntity
@@ -80,16 +81,18 @@ data class SyncDeltaSnapshot(
     val payments: List<PaymentEntity>,
     val ledgerEntries: List<LedgerEntryEntity>,
     val extraAssessments: List<ExtraAssessmentEntity>,
-    val extraContributions: List<ExtraContributionEntity>
+    val extraContributions: List<ExtraContributionEntity>,
+    val attachments: List<AttachmentEntity> = emptyList()
 )
 
 data class MergeResult(
     val residentsApplied: Int,
     val paymentsApplied: Int,
     val ledgerApplied: Int,
-    val extrasApplied: Int
+    val extrasApplied: Int,
+    val attachmentsApplied: Int = 0
 ) {
-    val totalApplied: Int get() = residentsApplied + paymentsApplied + ledgerApplied + extrasApplied
+    val totalApplied: Int get() = residentsApplied + paymentsApplied + ledgerApplied + extrasApplied + attachmentsApplied
 }
 
 class SyndicRepository(private val database: SyndicDatabase) {
@@ -99,6 +102,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
     private val ledgerDao = database.ledgerDao()
     private val extraAssessmentDao = database.extraAssessmentDao()
     private val extraContributionDao = database.extraContributionDao()
+    private val attachmentDao = database.attachmentDao()
     private val reminderLogDao = database.reminderLogDao()
     private val syncLogDao = database.syncLogDao()
 
@@ -107,6 +111,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
     val ledgerEntriesFlow: Flow<List<LedgerEntryEntity>> = ledgerDao.observeActiveEntries()
     val extraAssessmentsFlow: Flow<List<ExtraAssessmentEntity>> = extraAssessmentDao.observeActiveAssessments()
     val extraContributionsFlow: Flow<List<ExtraContributionEntity>> = extraContributionDao.observeActiveContributions()
+    val attachmentsFlow: Flow<List<AttachmentEntity>> = attachmentDao.observeActiveAttachments()
     val reminderLogsFlow: Flow<List<ReminderLogEntity>> = reminderLogDao.observeLogs()
     val syncLogsFlow: Flow<List<SyncLogEntity>> = syncLogDao.observeLogs()
 
@@ -118,8 +123,9 @@ class SyndicRepository(private val database: SyndicDatabase) {
         ) { r, p, l -> r + p + l },
         combine(
             extraAssessmentDao.observePendingCount(),
-            extraContributionDao.observePendingCount()
-        ) { ea, ec -> ea + ec }
+            extraContributionDao.observePendingCount(),
+            attachmentDao.observePendingCount()
+        ) { ea, ec, att -> ea + ec + att }
     ) { base, extras -> base + extras }
 
     suspend fun ensureSeeded(force: Boolean = false) {
@@ -132,6 +138,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
         ledgerDao.clearAll()
         extraAssessmentDao.clearAll()
         extraContributionDao.clearAll()
+        attachmentDao.clearAll()
         reminderLogDao.clearAll()
         syncLogDao.clearAll()
     }
@@ -142,6 +149,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
         building: String,
         floor: Int,
         fullName: String,
+        tenantName: String,
         phone: String,
         email: String,
         residentType: ResidentType,
@@ -157,6 +165,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
             building = building.trim().ifEmpty { "Bloc A" },
             floor = floor,
             fullName = fullName.trim(),
+            tenantName = tenantName.trim(),
             phone = phone.trim(),
             email = email.trim(),
             residentType = residentType.name,
@@ -171,6 +180,26 @@ class SyndicRepository(private val database: SyndicDatabase) {
         )
         residentDao.upsert(entity)
         return entity
+    }
+
+    suspend fun saveAttachment(entity: AttachmentEntity): AttachmentEntity {
+        attachmentDao.upsert(entity)
+        return entity
+    }
+
+    suspend fun deleteAttachment(attachment: AttachmentEntity, originRole: UserRole) {
+        attachmentDao.upsert(
+            attachment.copy(
+                isDeleted = true,
+                updatedAt = System.currentTimeMillis(),
+                originDevice = originRole.name,
+                isPendingSync = true
+            )
+        )
+    }
+
+    suspend fun getAttachmentsForOwner(ownerType: String, ownerSyncId: String): List<AttachmentEntity> {
+        return attachmentDao.getForOwner(ownerType, ownerSyncId)
     }
 
     suspend fun deleteResident(resident: ResidentEntity, originRole: UserRole) {
@@ -521,7 +550,8 @@ class SyndicRepository(private val database: SyndicDatabase) {
                 payments = paymentDao.getAllForFullSync(),
                 ledgerEntries = ledgerDao.getAllForFullSync(),
                 extraAssessments = extraAssessmentDao.getAllForFullSync(),
-                extraContributions = extraContributionDao.getAllForFullSync()
+                extraContributions = extraContributionDao.getAllForFullSync(),
+                attachments = attachmentDao.getAllForFullSync()
             )
         } else {
             SyncDeltaSnapshot(
@@ -529,7 +559,8 @@ class SyndicRepository(private val database: SyndicDatabase) {
                 payments = paymentDao.getPending(),
                 ledgerEntries = ledgerDao.getPending(),
                 extraAssessments = extraAssessmentDao.getPending(),
-                extraContributions = extraContributionDao.getPending()
+                extraContributions = extraContributionDao.getPending(),
+                attachments = attachmentDao.getPending()
             )
         }
     }
@@ -540,6 +571,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
         if (snapshot.ledgerEntries.isNotEmpty()) ledgerDao.markSynced(snapshot.ledgerEntries.map { it.syncId })
         if (snapshot.extraAssessments.isNotEmpty()) extraAssessmentDao.markSynced(snapshot.extraAssessments.map { it.syncId })
         if (snapshot.extraContributions.isNotEmpty()) extraContributionDao.markSynced(snapshot.extraContributions.map { it.syncId })
+        if (snapshot.attachments.isNotEmpty()) attachmentDao.markSynced(snapshot.attachments.map { it.syncId })
     }
 
     suspend fun mergeIncomingSnapshot(remote: SyncDeltaSnapshot): MergeResult {
@@ -547,6 +579,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
         var pApplied = 0
         var lApplied = 0
         var eApplied = 0
+        var aApplied = 0
 
         for (r in remote.residents) {
             val local = residentDao.getById(r.syncId)
@@ -583,6 +616,20 @@ class SyndicRepository(private val database: SyndicDatabase) {
                 eApplied++
             }
         }
-        return MergeResult(rApplied, pApplied, lApplied, eApplied)
+        for (att in remote.attachments) {
+            val local = attachmentDao.getById(att.syncId)
+            if (local == null || att.updatedAt > local.updatedAt) {
+                attachmentDao.upsert(att.copy(isPendingSync = false))
+                aApplied++
+            }
+        }
+        return MergeResult(rApplied, pApplied, lApplied, eApplied, aApplied)
+    }
+
+    suspend fun upsertSyncedAttachment(att: AttachmentEntity) {
+        val local = attachmentDao.getById(att.syncId)
+        if (local == null || att.updatedAt >= local.updatedAt) {
+            attachmentDao.upsert(att.copy(isPendingSync = false))
+        }
     }
 }

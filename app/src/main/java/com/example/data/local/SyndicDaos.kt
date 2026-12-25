@@ -167,6 +167,39 @@ interface ExtraContributionDao {
 }
 
 @Dao
+interface AttachmentDao {
+    @Query("SELECT * FROM attachments WHERE isDeleted = 0 ORDER BY createdAt DESC")
+    fun observeActiveAttachments(): Flow<List<com.example.data.model.AttachmentEntity>>
+
+    @Query("SELECT * FROM attachments WHERE syncId = :syncId LIMIT 1")
+    suspend fun getById(syncId: String): com.example.data.model.AttachmentEntity?
+
+    @Query("SELECT * FROM attachments WHERE ownerType = :ownerType AND ownerSyncId = :ownerSyncId AND isDeleted = 0 ORDER BY createdAt DESC")
+    suspend fun getForOwner(ownerType: String, ownerSyncId: String): List<com.example.data.model.AttachmentEntity>
+
+    @Query("SELECT * FROM attachments WHERE isPendingSync = 1")
+    suspend fun getPending(): List<com.example.data.model.AttachmentEntity>
+
+    @Query("SELECT * FROM attachments")
+    suspend fun getAllForFullSync(): List<com.example.data.model.AttachmentEntity>
+
+    @Query("SELECT COUNT(*) FROM attachments WHERE isPendingSync = 1")
+    fun observePendingCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: com.example.data.model.AttachmentEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<com.example.data.model.AttachmentEntity>)
+
+    @Query("UPDATE attachments SET isPendingSync = 0 WHERE syncId IN (:ids)")
+    suspend fun markSynced(ids: List<String>)
+
+    @Query("DELETE FROM attachments")
+    suspend fun clearAll()
+}
+
+@Dao
 interface ReminderLogDao {
     @Query("SELECT * FROM reminder_logs ORDER BY sentAt DESC LIMIT 100")
     fun observeLogs(): Flow<List<ReminderLogEntity>>

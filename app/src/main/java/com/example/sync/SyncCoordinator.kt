@@ -5,6 +5,7 @@ import com.example.data.local.AppPreferences
 import com.example.data.local.AppSettings
 import com.example.data.model.SyncTransport
 import com.example.data.repository.SyndicRepository
+import com.example.util.AttachmentStorage
 import com.example.util.NotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -218,7 +219,8 @@ class SyncCoordinator(
         val settings: AppSettings = preferences.settingsFlow.first()
         val snapshot = repository.getSnapshotForSync(fullSync = fullSync)
         val totalToSend = snapshot.residents.size + snapshot.payments.size +
-            snapshot.ledgerEntries.size + snapshot.extraAssessments.size + snapshot.extraContributions.size
+            snapshot.ledgerEntries.size + snapshot.extraAssessments.size +
+            snapshot.extraContributions.size + snapshot.attachments.size
 
         if (totalToSend == 0 && !fullSync) {
             _uiState.update { it.copy(isSyncingNow = false) }
@@ -235,7 +237,24 @@ class SyncCoordinator(
             SyncTransport.BLUETOOTH -> bluetoothManager.sendPacket(packet)
             SyncTransport.WIFI_DIRECT -> wifiDirectManager.sendPacket(packet)
         }
+        var filesSent = 0
         if (ok) {
+            // Envoyer chaque photo / pièce jointe dans un paquet dédié (Base64 NO_WRAP)
+            for (att in snapshot.attachments.filter { !it.isDeleted }) {
+                val base64 = AttachmentStorage.readBase64ForSync(context, att.localFileName) ?: continue
+                val filePacket = SyncPacket(
+                    packetType = "SYNC_ATTACHMENT",
+                    senderName = settings.deviceLabel,
+                    senderRole = settings.userRole.name,
+                    timestamp = System.currentTimeMillis(),
+                    attachmentPayload = SyncAttachmentDto.fromEntity(att, contentBase64 = base64)
+                )
+                val sent = when (transport) {
+                    SyncTransport.BLUETOOTH -> bluetoothManager.sendPacket(filePacket)
+                    SyncTransport.WIFI_DIRECT -> wifiDirectManager.sendPacket(filePacket)
+                }
+                if (sent) filesSent++
+            }
             repository.markSnapshotSynced(snapshot)
             val now = System.currentTimeMillis()
             preferences.setLastSyncTimestamp(now)
@@ -246,12 +265,12 @@ class SyncCoordinator(
                 peerName = peerName,
                 recordsCount = totalToSend,
                 success = true,
-                summary = "$totalToSend élément(s) envoyé(s) (${snapshot.payments.size} mens., ${snapshot.extraContributions.size} extras)"
+                summary = "$totalToSend élément(s) envoyé(s) · ${snapshot.payments.size} mens., $filesSent pièce(s)/photo(s)"
             )
             _uiState.update {
                 it.copy(
                     isSyncingNow = false,
-                    statusMessage = "$totalToSend élément(s) envoyé(s) à $peerName."
+                    statusMessage = "$totalToSend élément(s) et $filesSent fichier(s) envoyés à $peerName."
                 )
             }
         } else {
@@ -276,6 +295,20 @@ class SyncCoordinator(
                         )
                     }
                 }
+                "SYNC_ATTACHMENT" -> {
+                    val dto = packet.attachmentPayload ?: return@launch
+                    val b64 = dto.contentBase64
+                    if (!b64.isNullOrBlank()) {
+                        val writtenSize = AttachmentStorage.writeBase64FromSync(context, dto.localFileName, b64)
+                        val entity = dto.toEntity().let {
+                            if (writtenSize != null) it.copy(byteSize = writtenSize) else it
+                        }
+                        repository.upsertSyncedAttachment(entity)
+                        _uiState.update {
+                            it.copy(statusMessage = "Pièce jointe reçue : ${dto.displayName}")
+                        }
+                    }
+                }
                 else -> {
                     val result = repository.mergeIncomingSnapshot(packet.toSnapshot())
                     val now = System.currentTimeMillis()
@@ -286,7 +319,7 @@ class SyncCoordinator(
                         peerName = packet.senderName.ifBlank { peerName },
                         recordsCount = result.totalApplied,
                         success = true,
-                        summary = "${result.paymentsApplied} paiement(s), ${result.residentsApplied} voisin(s), ${result.ledgerApplied} écriture(s) reçus"
+                        summary = "${result.paymentsApplied} paiem., ${result.residentsApplied} voisin(s), ${result.ledgerApplied} écr., ${result.attachmentsApplied} pièce(s) reçus"
                     )
                     // Envoyer un ACK en retour
                     val ack = SyncPacket(

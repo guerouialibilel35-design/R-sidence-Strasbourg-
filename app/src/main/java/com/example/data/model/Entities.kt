@@ -15,6 +15,7 @@ data class ResidentEntity(
     val building: String = "Bât. A",
     val floor: Int = 0,
     val fullName: String,
+    val tenantName: String = "",
     val phone: String = "",
     val email: String = "",
     val residentType: String = ResidentType.PROPRIETAIRE.name,
@@ -126,6 +127,27 @@ data class ReminderLogEntity(
     val channel: String, // "NOTIFICATION" or "SMS"
     val message: String,
     val sentAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "attachments",
+    indices = [
+        Index(value = ["ownerType", "ownerSyncId"])
+    ]
+)
+data class AttachmentEntity(
+    @PrimaryKey val syncId: String = UUID.randomUUID().toString(),
+    val ownerType: String, // "RESIDENT" | "LEDGER"
+    val ownerSyncId: String,
+    val displayName: String,
+    val mimeType: String,
+    val localFileName: String,
+    val byteSize: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val isDeleted: Boolean = false,
+    val originDevice: String = "SYNDIC",
+    val isPendingSync: Boolean = true
 )
 
 @Entity(tableName = "sync_logs")

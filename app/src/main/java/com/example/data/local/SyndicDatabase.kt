@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.data.model.AttachmentEntity
 import com.example.data.model.ExtraAssessmentEntity
 import com.example.data.model.ExtraCategory
 import com.example.data.model.ExtraContributionEntity
@@ -33,10 +34,11 @@ import java.util.Calendar
         LedgerEntryEntity::class,
         ExtraAssessmentEntity::class,
         ExtraContributionEntity::class,
+        AttachmentEntity::class,
         ReminderLogEntity::class,
         SyncLogEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class SyndicDatabase : RoomDatabase() {
@@ -45,6 +47,7 @@ abstract class SyndicDatabase : RoomDatabase() {
     abstract fun ledgerDao(): LedgerDao
     abstract fun extraAssessmentDao(): ExtraAssessmentDao
     abstract fun extraContributionDao(): ExtraContributionDao
+    abstract fun attachmentDao(): AttachmentDao
     abstract fun reminderLogDao(): ReminderLogDao
     abstract fun syncLogDao(): SyncLogDao
 
@@ -100,13 +103,38 @@ abstract class SyndicDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE residents ADD COLUMN tenantName TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS attachments (
+                        syncId TEXT NOT NULL PRIMARY KEY,
+                        ownerType TEXT NOT NULL,
+                        ownerSyncId TEXT NOT NULL,
+                        displayName TEXT NOT NULL,
+                        mimeType TEXT NOT NULL,
+                        localFileName TEXT NOT NULL,
+                        byteSize INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        isDeleted INTEGER NOT NULL,
+                        originDevice TEXT NOT NULL,
+                        isPendingSync INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_attachments_ownerType_ownerSyncId ON attachments(ownerType, ownerSyncId)")
+            }
+        }
+
         fun getInstance(context: Context): SyndicDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     SyndicDatabase::class.java,
                     "syndicpro_offline.db"
-                ).addMigrations(MIGRATION_1_2)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

@@ -65,10 +65,12 @@ import com.example.sync.PeerDevice
 import com.example.ui.SyndicUiState
 import com.example.ui.components.CompactTag
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.GoogleCloudBackupCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SyndicCard
 import com.example.ui.theme.LocalSyndicColors
 import com.example.util.Formatters
+import com.google.firebase.auth.FirebaseUser
 
 @Composable
 fun SyncScreen(
@@ -82,6 +84,12 @@ fun SyncScreen(
     onDisconnect: () -> Unit,
     onTriggerSync: () -> Unit,
     onOpenSettings: () -> Unit,
+    onCloudSignedIn: (FirebaseUser) -> Unit,
+    onCloudSignedOut: () -> Unit,
+    onCloudAuthError: (String) -> Unit,
+    onBackupCloudNow: () -> Unit,
+    onRestoreCloudNow: () -> Unit,
+    onToggleAutoCloudBackup: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val semantic = LocalSyndicColors.current
@@ -114,7 +122,7 @@ fun SyncScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Échange temps réel Syndic ↔ Gardien",
+                        text = "Échange temps réel Syndic ↔ Gardien (fiches, paiements, factures & photos)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -265,7 +273,7 @@ fun SyncScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Envoie instantanément chaque paiement dès la connexion.",
+                                text = "Envoie instantanément paiements, fiches, factures et photos dès la connexion.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -285,6 +293,19 @@ fun SyncScreen(
                     }
                 }
             }
+        }
+
+        // Sauvegarde en ligne avec compte Google (Firestore)
+        item {
+            GoogleCloudBackupCard(
+                state = state,
+                onSignedIn = onCloudSignedIn,
+                onSignedOut = onCloudSignedOut,
+                onAuthError = onCloudAuthError,
+                onBackupNow = onBackupCloudNow,
+                onRestoreNow = onRestoreCloudNow,
+                onToggleAutoBackup = onToggleAutoCloudBackup
+            )
         }
 
         // Sélecteur Bluetooth / Wi-Fi Direct

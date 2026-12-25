@@ -1,0 +1,262 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidUserMeta(data, userId) {
+      return data.userId == userId &&
+        data.residenceName is string && data.residenceName.size() >= 1 && data.residenceName.size() <= 120 &&
+        isValidOptionalString(data, 'residenceAddress', 240) &&
+        (!('defaultMonthlyFee' in data) || (data.defaultMonthlyFee is number && data.defaultMonthlyFee >= 0 && data.defaultMonthlyFee <= 10000000)) &&
+        isValidOptionalString(data, 'currencySymbol', 16) &&
+        isValidOptionalString(data, 'deviceLabel', 120) &&
+        (!('recordsCount' in data) || (data.recordsCount is int && data.recordsCount >= 0)) &&
+        (!('attachmentsCount' in data) || (data.attachmentsCount is int && data.attachmentsCount >= 0)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidResident(data, userId) {
+      return data.userId == userId &&
+        data.apartmentNumber is string && data.apartmentNumber.size() >= 1 && data.apartmentNumber.size() <= 40 &&
+        isValidOptionalString(data, 'building', 80) &&
+        (!('floor' in data) || (data.floor is int && data.floor >= -20 && data.floor <= 200)) &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 140 &&
+        isValidOptionalString(data, 'tenantName', 140) &&
+        isValidOptionalString(data, 'phone', 60) &&
+        isValidOptionalString(data, 'email', 160) &&
+        isValidOptionalString(data, 'residentType', 40) &&
+        data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 10000000 &&
+        isValidOptionalString(data, 'moveInDate', 40) &&
+        isValidOptionalString(data, 'notes', 2000) &&
+        isValidOptionalString(data, 'colorTagHex', 16) &&
+        data.deleted is bool &&
+        isValidOptionalString(data, 'originDevice', 40) &&
+        data.localUpdatedAt is int &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPayment(data, userId) {
+      return data.userId == userId &&
+        data.residentSyncId is string && data.residentSyncId.size() >= 1 && data.residentSyncId.size() <= 128 &&
+        data.periodMonth is string && data.periodMonth.size() >= 4 && data.periodMonth.size() <= 16 &&
+        data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 10000000 &&
+        data.expectedAmount is number && data.expectedAmount >= 0 && data.expectedAmount <= 10000000 &&
+        (!('paymentDate' in data) || data.paymentDate is int) &&
+        isValidOptionalString(data, 'method', 40) &&
+        isValidOptionalString(data, 'receiptRef', 80) &&
+        isValidOptionalString(data, 'collectedByRole', 40) &&
+        isValidOptionalString(data, 'notes', 1000) &&
+        data.deleted is bool &&
+        isValidOptionalString(data, 'originDevice', 40) &&
+        data.localUpdatedAt is int &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidLedgerEntry(data, userId) {
+      return data.userId == userId &&
+        data.type in ['RECETTE', 'DEPENSE'] &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        isValidOptionalString(data, 'description', 2000) &&
+        data.amount is number && data.amount >= 0 && data.amount <= 100000000 &&
+        (!('entryDate' in data) || data.entryDate is int) &&
+        isValidOptionalString(data, 'method', 40) &&
+        isValidOptionalString(data, 'receiptRef', 120) &&
+        isValidOptionalString(data, 'recordedByRole', 40) &&
+        isValidOptionalString(data, 'linkedPaymentSyncId', 128) &&
+        data.deleted is bool &&
+        isValidOptionalString(data, 'originDevice', 40) &&
+        data.localUpdatedAt is int &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidExtraAssessment(data, userId) {
+      return data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        data.urgency is string && data.urgency.size() >= 1 && data.urgency.size() <= 40 &&
+        isValidOptionalString(data, 'description', 2000) &&
+        data.totalTargetAmount is number && data.totalTargetAmount >= 0 && data.totalTargetAmount <= 100000000 &&
+        data.perResidentAmount is number && data.perResidentAmount >= 0 && data.perResidentAmount <= 10000000 &&
+        isValidOptionalString(data, 'targetScope', 120) &&
+        isValidOptionalString(data, 'participantIdsCsv', 8000) &&
+        (!('expenseRecordedInLedger' in data) || data.expenseRecordedInLedger is bool) &&
+        (!('localCreatedAt' in data) || data.localCreatedAt is int) &&
+        data.deleted is bool &&
+        isValidOptionalString(data, 'originDevice', 40) &&
+        data.localUpdatedAt is int &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidExtraContribution(data, userId) {
+      return data.userId == userId &&
+        data.assessmentSyncId is string && data.assessmentSyncId.size() >= 1 && data.assessmentSyncId.size() <= 128 &&
+        data.residentSyncId is string && data.residentSyncId.size() >= 1 && data.residentSyncId.size() <= 128 &&
+        data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 10000000 &&
+        (!('paymentDate' in data) || data.paymentDate is int) &&
+        isValidOptionalString(data, 'method', 40) &&
+        isValidOptionalString(data, 'receiptRef', 80) &&
+        isValidOptionalString(data, 'collectedByRole', 40) &&
+        isValidOptionalString(data, 'notes', 1000) &&
+        data.deleted is bool &&
+        isValidOptionalString(data, 'originDevice', 40) &&
+        data.localUpdatedAt is int &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAttachment(data, userId) {
+      return data.userId == userId &&
+        data.ownerType in ['RESIDENT', 'LEDGER'] &&
+        data.ownerSyncId is string && data.ownerSyncId.size() >= 1 && data.ownerSyncId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 200 &&
+        data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
+        data.localFileName is string && data.localFileName.size() >= 1 && data.localFileName.size() <= 160 &&
+        (!('byteSize' in data) || (data.byteSize is int && data.byteSize >= 0 && data.byteSize <= 2000000)) &&
+        isValidOptionalString(data, 'contentBase64', 700000) &&
+        data.deleted is bool &&
+        isValidOptionalString(data, 'originDevice', 40) &&
+        (!('localCreatedAt' in data) || data.localCreatedAt is int) &&
+        data.localUpdatedAt is int &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'residenceName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'residenceName', 'residenceAddress', 'defaultMonthlyFee', 'currencySymbol', 'deviceLabel', 'recordsCount', 'attachmentsCount', 'createdAt', 'updatedAt']) &&
+        isValidUserMeta(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(userId) &&
+        isValidUserMeta(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['residenceName', 'residenceAddress', 'defaultMonthlyFee', 'currencySymbol', 'deviceLabel', 'recordsCount', 'attachmentsCount', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /residents/{residentId} {
+        allow get: if isOwner(userId) && isValidId(residentId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(residentId) &&
+          incoming().keys().hasAll(['userId', 'apartmentNumber', 'fullName', 'monthlyFee', 'deleted', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'apartmentNumber', 'building', 'floor', 'fullName', 'tenantName', 'phone', 'email', 'residentType', 'monthlyFee', 'moveInDate', 'notes', 'colorTagHex', 'deleted', 'originDevice', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+          isValidResident(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(residentId) &&
+          isValidResident(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['apartmentNumber', 'building', 'floor', 'fullName', 'tenantName', 'phone', 'email', 'residentType', 'monthlyFee', 'moveInDate', 'notes', 'colorTagHex', 'deleted', 'originDevice', 'localUpdatedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(residentId);
+      }
+
+      match /payments/{paymentId} {
+        allow get: if isOwner(userId) && isValidId(paymentId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(paymentId) &&
+          incoming().keys().hasAll(['userId', 'residentSyncId', 'periodMonth', 'amountPaid', 'expectedAmount', 'deleted', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'residentSyncId', 'periodMonth', 'amountPaid', 'expectedAmount', 'paymentDate', 'method', 'receiptRef', 'collectedByRole', 'notes', 'deleted', 'originDevice', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+          isValidPayment(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(paymentId) &&
+          isValidPayment(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['residentSyncId', 'periodMonth', 'amountPaid', 'expectedAmount', 'paymentDate', 'method', 'receiptRef', 'collectedByRole', 'notes', 'deleted', 'originDevice', 'localUpdatedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(paymentId);
+      }
+
+      match /ledger_entries/{entryId} {
+        allow get: if isOwner(userId) && isValidId(entryId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(entryId) &&
+          incoming().keys().hasAll(['userId', 'type', 'category', 'title', 'amount', 'deleted', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'type', 'category', 'title', 'description', 'amount', 'entryDate', 'method', 'receiptRef', 'recordedByRole', 'linkedPaymentSyncId', 'deleted', 'originDevice', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+          isValidLedgerEntry(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(entryId) &&
+          isValidLedgerEntry(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['type', 'category', 'title', 'description', 'amount', 'entryDate', 'method', 'receiptRef', 'recordedByRole', 'linkedPaymentSyncId', 'deleted', 'originDevice', 'localUpdatedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(entryId);
+      }
+
+      match /extra_assessments/{assessmentId} {
+        allow get: if isOwner(userId) && isValidId(assessmentId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(assessmentId) &&
+          incoming().keys().hasAll(['userId', 'title', 'category', 'urgency', 'totalTargetAmount', 'perResidentAmount', 'deleted', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'category', 'urgency', 'description', 'totalTargetAmount', 'perResidentAmount', 'targetScope', 'participantIdsCsv', 'expenseRecordedInLedger', 'localCreatedAt', 'deleted', 'originDevice', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+          isValidExtraAssessment(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(assessmentId) &&
+          isValidExtraAssessment(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'urgency', 'description', 'totalTargetAmount', 'perResidentAmount', 'targetScope', 'participantIdsCsv', 'expenseRecordedInLedger', 'localCreatedAt', 'deleted', 'originDevice', 'localUpdatedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(assessmentId);
+      }
+
+      match /extra_contributions/{contribId} {
+        allow get: if isOwner(userId) && isValidId(contribId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(contribId) &&
+          incoming().keys().hasAll(['userId', 'assessmentSyncId', 'residentSyncId', 'amountPaid', 'deleted', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'assessmentSyncId', 'residentSyncId', 'amountPaid', 'paymentDate', 'method', 'receiptRef', 'collectedByRole', 'notes', 'deleted', 'originDevice', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+          isValidExtraContribution(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(contribId) &&
+          isValidExtraContribution(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['assessmentSyncId', 'residentSyncId', 'amountPaid', 'paymentDate', 'method', 'receiptRef', 'collectedByRole', 'notes', 'deleted', 'originDevice', 'localUpdatedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(contribId);
+      }
+
+      match /attachments/{attachmentId} {
+        allow get: if isOwner(userId) && isValidId(attachmentId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(attachmentId) &&
+          incoming().keys().hasAll(['userId', 'ownerType', 'ownerSyncId', 'displayName', 'mimeType', 'localFileName', 'deleted', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'ownerType', 'ownerSyncId', 'displayName', 'mimeType', 'localFileName', 'byteSize', 'contentBase64', 'deleted', 'originDevice', 'localCreatedAt', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+          isValidAttachment(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(attachmentId) &&
+          isValidAttachment(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['ownerType', 'ownerSyncId', 'displayName', 'mimeType', 'localFileName', 'byteSize', 'contentBase64', 'deleted', 'originDevice', 'localCreatedAt', 'localUpdatedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(attachmentId);
+      }
+    }
+  }
+}

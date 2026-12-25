@@ -50,7 +50,9 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.CurrencyOption
 import com.example.ui.SyndicUiState
 import com.example.ui.components.ConfirmDeleteDialog
+import com.example.ui.components.GoogleCloudBackupCard
 import com.example.ui.components.SyndicCard
+import com.google.firebase.auth.FirebaseUser
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -61,7 +63,13 @@ fun SettingsScreen(
     onUpdateReminders: (enabled: Boolean, dayOfMonth: Int) -> Unit,
     onTestNotification: () -> Unit,
     onResetSampleData: () -> Unit,
-    onClearAllData: () -> Unit
+    onClearAllData: () -> Unit,
+    onCloudSignedIn: (FirebaseUser) -> Unit,
+    onCloudSignedOut: () -> Unit,
+    onCloudAuthError: (String) -> Unit,
+    onBackupCloudNow: () -> Unit,
+    onRestoreCloudNow: () -> Unit,
+    onToggleAutoCloudBackup: (Boolean) -> Unit
 ) {
     val s = state.settings
     var name by remember(s.residenceName) { mutableStateOf(s.residenceName) }
@@ -97,6 +105,17 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            item {
+                GoogleCloudBackupCard(
+                    state = state,
+                    onSignedIn = onCloudSignedIn,
+                    onSignedOut = onCloudSignedOut,
+                    onAuthError = onCloudAuthError,
+                    onBackupNow = onBackupCloudNow,
+                    onRestoreNow = onRestoreCloudNow,
+                    onToggleAutoBackup = onToggleAutoCloudBackup
+                )
+            }
             item {
                 SyndicCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -245,14 +245,28 @@ fun AccountingScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (entry.receiptRef.isNotBlank()) {
+                                val attachCount = state.attachments.count {
+                                    !it.isDeleted && it.ownerType == "LEDGER" && it.ownerSyncId == entry.syncId
+                                }
+                                if (entry.receiptRef.isNotBlank() || attachCount > 0) {
                                     Spacer(modifier = Modifier.height(3.dp))
-                                    CompactTag(
-                                        text = entry.receiptRef,
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        monospace = true
-                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (entry.receiptRef.isNotBlank()) {
+                                            CompactTag(
+                                                text = entry.receiptRef,
+                                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                monospace = true
+                                            )
+                                        }
+                                        if (attachCount > 0) {
+                                            CompactTag(
+                                                text = "📎 $attachCount",
+                                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                                contentColor = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             Column(horizontalAlignment = Alignment.End) {

@@ -1,5 +1,6 @@
 package com.example.sync
 
+import com.example.data.model.AttachmentEntity
 import com.example.data.model.ExtraAssessmentEntity
 import com.example.data.model.ExtraContributionEntity
 import com.example.data.model.LedgerEntryEntity
@@ -16,6 +17,7 @@ data class SyncResidentDto(
     val building: String,
     val floor: Int,
     val fullName: String,
+    val tenantName: String = "",
     val phone: String,
     val email: String,
     val residentType: String,
@@ -93,8 +95,55 @@ data class SyncExtraContributionDto(
     val originDevice: String
 )
 
+data class SyncAttachmentDto(
+    val syncId: String,
+    val ownerType: String,
+    val ownerSyncId: String,
+    val displayName: String,
+    val mimeType: String,
+    val localFileName: String,
+    val byteSize: Long,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val isDeleted: Boolean,
+    val originDevice: String,
+    val contentBase64: String? = null
+) {
+    fun toEntity(): AttachmentEntity = AttachmentEntity(
+        syncId = syncId,
+        ownerType = ownerType,
+        ownerSyncId = ownerSyncId,
+        displayName = displayName,
+        mimeType = mimeType,
+        localFileName = localFileName,
+        byteSize = byteSize,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+        isDeleted = isDeleted,
+        originDevice = originDevice,
+        isPendingSync = false
+    )
+
+    companion object {
+        fun fromEntity(att: AttachmentEntity, contentBase64: String? = null) = SyncAttachmentDto(
+            syncId = att.syncId,
+            ownerType = att.ownerType,
+            ownerSyncId = att.ownerSyncId,
+            displayName = att.displayName,
+            mimeType = att.mimeType,
+            localFileName = att.localFileName,
+            byteSize = att.byteSize,
+            createdAt = att.createdAt,
+            updatedAt = att.updatedAt,
+            isDeleted = att.isDeleted,
+            originDevice = att.originDevice,
+            contentBase64 = contentBase64
+        )
+    }
+}
+
 data class SyncPacket(
-    val packetType: String, // "SYNC_FULL", "SYNC_DELTA", "SYNC_ACK"
+    val packetType: String, // "SYNC_FULL", "SYNC_DELTA", "SYNC_ATTACHMENT", "SYNC_ACK"
     val senderName: String,
     val senderRole: String,
     val timestamp: Long,
@@ -103,6 +152,8 @@ data class SyncPacket(
     val ledgerEntries: List<SyncLedgerDto> = emptyList(),
     val extraAssessments: List<SyncExtraAssessmentDto> = emptyList(),
     val extraContributions: List<SyncExtraContributionDto> = emptyList(),
+    val attachments: List<SyncAttachmentDto> = emptyList(),
+    val attachmentPayload: SyncAttachmentDto? = null,
     val ackCount: Int = 0
 ) {
     fun toSnapshot(): SyncDeltaSnapshot = SyncDeltaSnapshot(
@@ -110,6 +161,7 @@ data class SyncPacket(
             ResidentEntity(
                 syncId = it.syncId, apartmentNumber = it.apartmentNumber,
                 building = it.building, floor = it.floor, fullName = it.fullName,
+                tenantName = it.tenantName,
                 phone = it.phone, email = it.email, residentType = it.residentType,
                 monthlyFee = it.monthlyFee, moveInDate = it.moveInDate,
                 notes = it.notes, colorTagHex = it.colorTagHex,
@@ -159,7 +211,8 @@ data class SyncPacket(
                 updatedAt = it.updatedAt, isDeleted = it.isDeleted,
                 originDevice = it.originDevice, isPendingSync = false
             )
-        }
+        },
+        attachments = attachments.map { it.toEntity() }
     )
 
     companion object {
@@ -177,6 +230,7 @@ data class SyncPacket(
                 SyncResidentDto(
                     syncId = it.syncId, apartmentNumber = it.apartmentNumber,
                     building = it.building, floor = it.floor, fullName = it.fullName,
+                    tenantName = it.tenantName,
                     phone = it.phone, email = it.email, residentType = it.residentType,
                     monthlyFee = it.monthlyFee, moveInDate = it.moveInDate,
                     notes = it.notes, colorTagHex = it.colorTagHex,
@@ -225,7 +279,8 @@ data class SyncPacket(
                     updatedAt = it.updatedAt, isDeleted = it.isDeleted,
                     originDevice = it.originDevice
                 )
-            }
+            },
+            attachments = snapshot.attachments.map { SyncAttachmentDto.fromEntity(it, contentBase64 = null) }
         )
     }
 }

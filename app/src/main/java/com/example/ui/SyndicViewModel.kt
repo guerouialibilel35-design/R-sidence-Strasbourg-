@@ -635,14 +635,38 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         assessment: ExtraAssessmentEntity,
         actualCost: Double,
         method: PaymentMethod,
-        supplierRef: String
+        supplierRef: String,
+        newAttachmentUris: List<Uri> = emptyList()
     ) {
         viewModelScope.launch {
-            repository.recordExtraExpenseInvoice(
-                assessment, actualCost, method, supplierRef, uiState.value.settings.userRole
+            val role = uiState.value.settings.userRole
+            val ledgerEntry = repository.recordExtraExpenseInvoice(
+                assessment, actualCost, method, supplierRef, role
             )
+            var attachedCount = 0
+            for (uri in newAttachmentUris) {
+                val res = AttachmentStorage.importFromUri(
+                    context = getApplication(),
+                    uri = uri,
+                    ownerType = "LEDGER",
+                    ownerSyncId = ledgerEntry.syncId,
+                    originRole = role
+                )
+                res.onSuccess {
+                    repository.saveAttachment(it)
+                    attachedCount++
+                }.onFailure { err ->
+                    _toastMessage.tryEmit(err.message ?: "Impossible d'ajouter une pièce jointe.")
+                }
+            }
             syncCoordinator.notifyLocalChange()
-            _toastMessage.tryEmit("Facture fournisseur ajoutée en comptabilité.")
+            maybeAutoCloudBackup()
+            _toastMessage.tryEmit(
+                buildString {
+                    append("Facture fournisseur ajoutée en comptabilité.")
+                    if (attachedCount > 0) append(" ($attachedCount justificatif(s) joint(s))")
+                }
+            )
         }
     }
 

@@ -10,6 +10,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +26,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -47,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -607,21 +611,43 @@ fun RecordExtraContributionDialog(
 @Composable
 fun RecordExtraInvoiceDialog(
     assessment: ExtraAssessmentEntity,
+    existingLedgerEntry: LedgerEntryEntity? = null,
+    existingAttachments: List<AttachmentEntity> = emptyList(),
     currency: String,
+    onDeleteExistingAttachment: (AttachmentEntity) -> Unit = {},
+    onPreviewAttachment: (AttachmentEntity) -> Unit = {},
     onDismiss: () -> Unit,
-    onConfirm: (actualCost: Double, method: PaymentMethod, supplierRef: String) -> Unit
+    onConfirm: (actualCost: Double, method: PaymentMethod, supplierRef: String, newAttachmentUris: List<Uri>) -> Unit
 ) {
-    var costText by remember { mutableStateOf(assessment.totalTargetAmount.toString().removeSuffix(".0")) }
-    var method by remember { mutableStateOf(PaymentMethod.ESPECES) }
-    var supplierRef by remember { mutableStateOf("") }
+    var costText by remember {
+        mutableStateOf(
+            (existingLedgerEntry?.amount ?: assessment.totalTargetAmount)
+                .toString().removeSuffix(".0")
+        )
+    }
+    var method by remember {
+        mutableStateOf(existingLedgerEntry?.let { PaymentMethod.fromName(it.method) } ?: PaymentMethod.ESPECES)
+    }
+    var supplierRef by remember { mutableStateOf(existingLedgerEntry?.receiptRef ?: "") }
+    val pendingUris = remember { mutableStateListOf<Uri>() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Enregistrer la facture réelle", style = MaterialTheme.typography.titleLarge) },
+        title = {
+            Text(
+                text = if (existingLedgerEntry == null) "Enregistrer la facture réelle" else "Facture fournisseur",
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
-                    "Ajoute la dépense payée au fournisseur pour « ${assessment.title} » dans la comptabilité.",
+                    "Ajoute la dépense payée au fournisseur pour « ${assessment.title} » dans la comptabilité et synchronise les justificatifs.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -631,7 +657,7 @@ fun RecordExtraInvoiceDialog(
                     label = { Text("Coût réel payé ($currency)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("extra_invoice_cost_input")
                 )
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -646,15 +672,32 @@ fun RecordExtraInvoiceDialog(
                     onValueChange = { supplierRef = it },
                     label = { Text("N° Facture / Nom fournisseur") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("extra_invoice_ref_input")
+                )
+                DocumentAttachmentPickerSection(
+                    title = "Photo de facture / Bon de livraison",
+                    tagPrefix = "extra_invoice",
+                    existingAttachments = existingAttachments,
+                    pendingUris = pendingUris,
+                    onAddUris = { uris ->
+                        uris.forEach { uri -> if (uri !in pendingUris) pendingUris.add(uri) }
+                    },
+                    onPreviewExisting = onPreviewAttachment,
+                    onRemoveExisting = onDeleteExistingAttachment,
+                    onRemovePendingUri = { pendingUris.remove(it) }
                 )
             }
         },
         confirmButton = {
-            Button(onClick = {
-                val cost = costText.toDoubleOrNull() ?: 0.0
-                if (cost > 0.0) onConfirm(cost, method, supplierRef)
-            }) { Text("Comptabiliser") }
+            Button(
+                onClick = {
+                    val cost = costText.toDoubleOrNull() ?: 0.0
+                    if (cost > 0.0) onConfirm(cost, method, supplierRef, pendingUris.toList())
+                },
+                modifier = Modifier.testTag("confirm_extra_invoice_button")
+            ) {
+                Text(if (existingLedgerEntry == null) "Comptabiliser" else "Mettre à jour")
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
     )
@@ -805,16 +848,6 @@ fun AddEditLedgerDialog(
     var showError by remember { mutableStateOf(false) }
 
     val pendingUris = remember { mutableStateListOf<Uri>() }
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5)
-    ) { uris ->
-        uris.forEach { uri -> if (uri !in pendingUris) pendingUris.add(uri) }
-    }
-    val docPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null && uri !in pendingUris) pendingUris.add(uri)
-    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -889,40 +922,14 @@ fun AddEditLedgerDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Text(
-                    text = "Justificatifs (facture, bon d'achat…)",
-                    style = MaterialTheme.typography.labelLarge
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        modifier = Modifier.weight(1f).testTag("ledger_add_photo_button")
-                    ) {
-                        Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Photo")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            docPickerLauncher.launch(arrayOf("image/*", "application/pdf"))
-                        },
-                        modifier = Modifier.weight(1f).testTag("ledger_add_doc_button")
-                    ) {
-                        Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("PDF / Doc")
-                    }
-                }
-                AttachmentThumbnailStrip(
+                DocumentAttachmentPickerSection(
+                    title = "Justificatifs (facture, bon d'achat…)",
+                    tagPrefix = "ledger",
                     existingAttachments = existingAttachments,
                     pendingUris = pendingUris,
+                    onAddUris = { uris ->
+                        uris.forEach { uri -> if (uri !in pendingUris) pendingUris.add(uri) }
+                    },
                     onPreviewExisting = onPreviewAttachment,
                     onRemoveExisting = onDeleteExistingAttachment,
                     onRemovePendingUri = { pendingUris.remove(it) }
@@ -968,3 +975,98 @@ fun ConfirmDeleteDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
     )
 }
+
+@Composable
+private fun DocumentAttachmentPickerSection(
+    title: String,
+    tagPrefix: String,
+    existingAttachments: List<AttachmentEntity>,
+    pendingUris: List<Uri>,
+    onAddUris: (List<Uri>) -> Unit,
+    onPreviewExisting: (AttachmentEntity) -> Unit,
+    onRemoveExisting: (AttachmentEntity) -> Unit,
+    onRemovePendingUri: (Uri) -> Unit
+) {
+    val context = LocalContext.current
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraUri
+        if (success && uri != null) {
+            onAddUris(listOf(uri))
+        }
+        pendingCameraUri = null
+    }
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5)
+    ) { uris ->
+        if (uris.isNotEmpty()) onAddUris(uris)
+    }
+    val docPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onAddUris(listOf(uri))
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    val uri = AttachmentStorage.createTempCameraUri(context)
+                    if (uri != null) {
+                        pendingCameraUri = uri
+                        runCatching { cameraLauncher.launch(uri) }
+                            .onFailure { pendingCameraUri = null }
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).testTag("${tagPrefix}_add_camera_button")
+            ) {
+                Icon(Icons.Rounded.PhotoCamera, contentDescription = "Prendre une photo", modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Caméra", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).testTag("${tagPrefix}_add_photo_button")
+            ) {
+                Icon(Icons.Rounded.PhotoLibrary, contentDescription = "Choisir une image", modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Galerie", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = {
+                    docPickerLauncher.launch(arrayOf("image/*", "application/pdf"))
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).testTag("${tagPrefix}_add_doc_button")
+            ) {
+                Icon(Icons.Rounded.AttachFile, contentDescription = "Joindre un document PDF", modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("PDF", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
+        }
+        AttachmentThumbnailStrip(
+            existingAttachments = existingAttachments,
+            pendingUris = pendingUris,
+            onPreviewExisting = onPreviewExisting,
+            onRemoveExisting = onRemoveExisting,
+            onRemovePendingUri = onRemovePendingUri
+        )
+    }
+}
+

@@ -470,27 +470,26 @@ class SyndicRepository(private val database: SyndicDatabase) {
         method: PaymentMethod,
         supplierRef: String,
         originRole: UserRole
-    ) {
+    ): LedgerEntryEntity {
         val now = System.currentTimeMillis()
         val cat = ExtraCategory.fromName(assessment.category)
-        ledgerDao.upsert(
-            LedgerEntryEntity(
-                syncId = "exp-ext-${assessment.syncId}",
-                type = LedgerType.DEPENSE.name,
-                category = cat.ledgerCategory.name,
-                title = "Dépense · ${assessment.title}",
-                description = assessment.description.ifBlank { "Dépense hors mensualités (${cat.labelFr})" },
-                amount = actualCost.coerceAtLeast(0.0),
-                entryDate = now,
-                method = method.name,
-                receiptRef = supplierRef.trim(),
-                recordedByRole = originRole.name,
-                updatedAt = now,
-                isDeleted = false,
-                originDevice = originRole.name,
-                isPendingSync = true
-            )
+        val entry = LedgerEntryEntity(
+            syncId = "exp-ext-${assessment.syncId}",
+            type = LedgerType.DEPENSE.name,
+            category = cat.ledgerCategory.name,
+            title = "Dépense · ${assessment.title}",
+            description = assessment.description.ifBlank { "Dépense hors mensualités (${cat.labelFr})" },
+            amount = actualCost.coerceAtLeast(0.0),
+            entryDate = now,
+            method = method.name,
+            receiptRef = supplierRef.trim(),
+            recordedByRole = originRole.name,
+            updatedAt = now,
+            isDeleted = false,
+            originDevice = originRole.name,
+            isPendingSync = true
         )
+        ledgerDao.upsert(entry)
         extraAssessmentDao.upsert(
             assessment.copy(
                 expenseRecordedInLedger = true,
@@ -499,6 +498,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
                 isPendingSync = true
             )
         )
+        return entry
     }
 
     suspend fun logReminder(

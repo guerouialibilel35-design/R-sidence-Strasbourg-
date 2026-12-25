@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import androidx.core.content.FileProvider
 import com.example.data.model.AttachmentEntity
 import com.example.data.model.ResidentEntity
 import com.example.data.model.UserRole
@@ -44,6 +45,19 @@ object AttachmentStorage {
         return runCatching {
             val rootCanonical = root.canonicalPath + File.separator
             if (target.canonicalPath.startsWith(rootCanonical)) target else null
+        }.getOrNull()
+    }
+
+    fun createTempCameraUri(context: Context): Uri? {
+        return runCatching {
+            val cameraDir = File(context.applicationContext.cacheDir, "camera")
+            if (!cameraDir.exists()) cameraDir.mkdirs()
+            val photoFile = File(cameraDir, "capture_${System.currentTimeMillis()}.jpg")
+            FileProvider.getUriForFile(
+                context.applicationContext,
+                "${context.applicationContext.packageName}.fileprovider",
+                photoFile
+            )
         }.getOrNull()
     }
 

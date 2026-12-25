@@ -495,12 +495,21 @@ fun SyndicApp(viewModel: SyndicViewModel) {
     }
 
     extraInvoiceTarget?.let { assessment ->
+        val invoiceLedgerId = "exp-ext-${assessment.syncId}"
+        val existingInvoiceEntry = state.ledgerEntries.firstOrNull { it.syncId == invoiceLedgerId }
+        val existingInvoiceAtts = state.attachments.filter {
+            !it.isDeleted && it.ownerType == "LEDGER" && it.ownerSyncId == invoiceLedgerId
+        }
         RecordExtraInvoiceDialog(
             assessment = assessment,
+            existingLedgerEntry = existingInvoiceEntry,
+            existingAttachments = existingInvoiceAtts,
             currency = state.settings.currencySymbol,
+            onDeleteExistingAttachment = { viewModel.deleteAttachment(it) },
+            onPreviewAttachment = { previewAttachment = it },
             onDismiss = { extraInvoiceTarget = null },
-            onConfirm = { cost, method, ref ->
-                viewModel.recordExtraExpenseInvoice(assessment, cost, method, ref)
+            onConfirm = { cost, method, ref, newUris ->
+                viewModel.recordExtraExpenseInvoice(assessment, cost, method, ref, newUris)
                 extraInvoiceTarget = null
             }
         )

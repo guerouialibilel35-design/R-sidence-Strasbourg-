@@ -243,10 +243,14 @@ fun ExtraExpensesScreen(
             } else {
                 items(visibleList, key = { it.assessment.syncId }) { summary ->
                     val isExpanded = expandedId == summary.assessment.syncId
+                    val invoiceAttachCount = state.attachments.count {
+                        !it.isDeleted && it.ownerType == "LEDGER" && it.ownerSyncId == "exp-ext-${summary.assessment.syncId}"
+                    }
                     ExtraAssessmentCard(
                         summary = summary,
                         currency = currency,
                         expanded = isExpanded,
+                        invoiceAttachmentsCount = invoiceAttachCount,
                         onToggleExpand = {
                             expandedId = if (isExpanded) null else summary.assessment.syncId
                         },
@@ -283,6 +287,7 @@ private fun ExtraAssessmentCard(
     summary: ExtraAssessmentSummary,
     currency: String,
     expanded: Boolean,
+    invoiceAttachmentsCount: Int,
     onToggleExpand: () -> Unit,
     onRecordContribution: (ExtraParticipantSummary) -> Unit,
     onSendSmsReminder: (ExtraParticipantSummary) -> Unit,
@@ -438,7 +443,7 @@ private fun ExtraAssessmentCard(
                         if (!a.expenseRecordedInLedger) {
                             OutlinedButton(
                                 onClick = onRecordInvoice,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).testTag("extra_invoice_button_${a.syncId}"),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -446,11 +451,19 @@ private fun ExtraAssessmentCard(
                                 Text("Facture fournisseur", maxLines = 1, style = MaterialTheme.typography.labelMedium)
                             }
                         } else {
-                            CompactTag(
-                                text = "✓ Facture en compta",
-                                containerColor = semantic.paidContainer,
-                                contentColor = semantic.paid
-                            )
+                            FilledTonalButton(
+                                onClick = onRecordInvoice,
+                                modifier = Modifier.testTag("extra_invoice_view_${a.syncId}"),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (invoiceAttachmentsCount > 0) "Facture · 📎 $invoiceAttachmentsCount" else "✓ Facture",
+                                    maxLines = 1,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
                         }
                         if (urgency != ExtraUrgency.CLOTURE) {
                             FilledTonalButton(

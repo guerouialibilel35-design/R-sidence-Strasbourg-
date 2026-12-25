@@ -92,6 +92,19 @@ fun handleFirestoreError(exception: Throwable, operationType: OperationType, pat
 object CloudAuthHelper {
     private const val TAG = "Auth"
 
+    private fun resolveWebClientId(context: Context): String? {
+        return try {
+            val resId = context.resources.getIdentifier(
+                "default_web_client_id",
+                "string",
+                context.packageName
+            )
+            if (resId != 0) context.getString(resId).takeIf { it.isNotBlank() } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun attemptAutoSignIn(
         context: Context,
         scope: CoroutineScope,
@@ -106,9 +119,7 @@ object CloudAuthHelper {
             onUnauthenticated()
             return
         }
-        val clientId = try {
-            context.getString(R.string.default_web_client_id)
-        } catch (_: Exception) {
+        val clientId = resolveWebClientId(context) ?: run {
             onUnauthenticated()
             return
         }
@@ -154,10 +165,8 @@ object CloudAuthHelper {
             onAuthError("Impossible de lancer la connexion Google sans contexte d'activité.")
             return
         }
-        val clientId = try {
-            context.getString(R.string.default_web_client_id)
-        } catch (_: Exception) {
-            onAuthError("Configuration Google Sign-In manquante (default_web_client_id).")
+        val clientId = resolveWebClientId(context) ?: run {
+            onAuthError("Configuration Google Sign-In manquante (ajoutez app/google-services.json à la compilation).")
             return
         }
         val credentialManager = CredentialManager.create(context)

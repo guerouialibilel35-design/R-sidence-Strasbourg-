@@ -23,14 +23,24 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Configurer Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accepter les licences et installer le SDK
+      - name: Configurer Android SDK (préinstallé)
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platform-tools" || true
-          sdkmanager "platforms;android-37" || sdkmanager "platforms;android-37.0" || true
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "SDK_DIR=$SDK_DIR"
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" --install "platform-tools" || true
+            "$SDKMANAGER" --install "platforms;android-37" || \
+              "$SDKMANAGER" --install --channel=1 "platforms;android-37" || \
+              "$SDKMANAGER" --install "platforms;android-37.0" || \
+              "$SDKMANAGER" --install --channel=1 "platforms;android-37.0" || true
+          fi
+          echo "Plateformes installées :"
+          ls -la "$SDK_DIR/platforms" || true
 
       - name: Configurer le cache Gradle
         uses: gradle/actions/setup-gradle@v4

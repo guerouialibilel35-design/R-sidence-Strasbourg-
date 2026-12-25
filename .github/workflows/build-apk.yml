@@ -66,13 +66,17 @@ jobs:
           fi
           if [ -s app/google-services.json ]; then
             python3 -c "import json; d=json.load(open('app/google-services.json')); pkgs=[c['client_info']['android_client_info']['package_name'] for c in d.get('client',[])]; assert 'com.aistudio.syndicpro.rkvmtq' in pkgs, pkgs; print('app/google-services.json valide pour com.aistudio.syndicpro.rkvmtq')"
+            echo "- ✅ **app/google-services.json** : présent et valide (\`com.aistudio.syndicpro.rkvmtq\`)" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::warning::app/google-services.json absent (ni dans le dépôt GitHub, ni dans le secret GOOGLE_SERVICES_JSON). Google Sign-In et Firestore seront désactivés dans cet APK."
+            echo "- ❌ **app/google-services.json** : ABSENT — ajoutez le fichier dans \`app/\` ou le secret \`GOOGLE_SERVICES_JSON\`" >> "$GITHUB_STEP_SUMMARY"
           fi
           if [ -s app/src/main/res/values/firebase_applet_config.xml ]; then
             echo "firebase_applet_config.xml OK."
+            echo "- ✅ **firebase_applet_config.xml** : présent" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::warning::firebase_applet_config.xml absent. Resynchronisez depuis AI Studio pour activer Firestore."
+            echo "- ❌ **firebase_applet_config.xml** : ABSENT — resynchronisez depuis AI Studio" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Cache persistant du keystore (si absent du dépôt)
@@ -89,11 +93,14 @@ jobs:
           if [ -s debug.keystore.base64 ]; then
             tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
             echo "debug.keystore restauré depuis debug.keystore.base64 du dépôt."
+            echo "- ✅ **Signature APK** : clé stable depuis \`debug.keystore.base64\` (dépôt)" >> "$GITHUB_STEP_SUMMARY"
           elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > debug.keystore
             echo "debug.keystore restauré depuis le secret GitHub DEBUG_KEYSTORE_BASE64."
+            echo "- ✅ **Signature APK** : clé stable depuis le secret \`DEBUG_KEYSTORE_BASE64\`" >> "$GITHUB_STEP_SUMMARY"
           elif [ -s debug.keystore ]; then
             echo "debug.keystore réutilisé depuis le cache GitHub Actions (signature identique aux mises à jour précédentes)."
+            echo "- ⚠️ **Signature APK** : réutilisée depuis le cache GitHub Actions (ajoutez \`DEBUG_KEYSTORE_BASE64\` pour Google Sign-In)" >> "$GITHUB_STEP_SUMMARY"
           else
             keytool -genkeypair -v \
               -keystore debug.keystore \
@@ -105,6 +112,7 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
             echo "::warning::Nouveau debug.keystore généré (sera conservé en cache pour les prochaines mises à jour). Pour Google Sign-In, ajoutez le secret DEBUG_KEYSTORE_BASE64."
+            echo "- ⚠️ **Signature APK** : nouvelle clé générée (Google Sign-In requiert \`DEBUG_KEYSTORE_BASE64\`)" >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "Empreinte SHA-1 de signature de l'APK :"
           keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true

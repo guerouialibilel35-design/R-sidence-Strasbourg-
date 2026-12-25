@@ -17,6 +17,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -94,11 +95,25 @@ fun handleFirestoreError(exception: Throwable, operationType: OperationType, pat
 object CloudAuthHelper {
     private const val TAG = "Auth"
 
-    fun isFirebaseReady(context: Context): Boolean {
+    fun firebaseReadinessError(context: Context): String? {
         val appCtx = context.applicationContext
-        if (FirebaseApp.getApps(appCtx).isNotEmpty()) return true
-        return runCatching { FirebaseApp.initializeApp(appCtx) != null }.getOrDefault(false)
+        if (FirebaseApp.getApps(appCtx).isNotEmpty()) return null
+        val hasAppId = appCtx.resources.getIdentifier("google_app_id", "string", appCtx.packageName) != 0
+        if (!hasAppId) {
+            return "APK compilé sans app/google-services.json (ressource Firebase absente). Ajoutez app/google-services.json sur GitHub ou le secret GOOGLE_SERVICES_JSON."
+        }
+        return try {
+            val options = FirebaseOptions.fromResource(appCtx)
+                ?: return "Configuration Firebase illisible dans cet APK."
+            if (FirebaseApp.initializeApp(appCtx, options) != null) null
+            else "Impossible d'initialiser Firebase dans cet APK."
+        } catch (e: Exception) {
+            Log.e(TAG, "Firebase initialization failed", e)
+            "Erreur Firebase : ${e.localizedMessage ?: "initialisation impossible"}"
+        }
     }
+
+    fun isFirebaseReady(context: Context): Boolean = firebaseReadinessError(context) == null
 
     private fun resolveWebClientId(context: Context): String? {
         return try {
@@ -177,8 +192,8 @@ object CloudAuthHelper {
             onAuthError("Impossible de lancer la connexion Google sans contexte d'activité.")
             return
         }
-        if (!isFirebaseReady(context)) {
-            onAuthError("Firebase n'est pas configuré dans cet APK (ajoutez app/google-services.json).")
+        firebaseReadinessError(context)?.let { error ->
+            onAuthError(error)
             return
         }
         val clientId = resolveWebClientId(context) ?: run {

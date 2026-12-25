@@ -57,10 +57,10 @@ jobs:
         run: |
           if [ ! -s app/google-services.json ]; then
             if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-              printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+              python3 -c "import os, json; raw=os.environ['GOOGLE_SERVICES_JSON'].lstrip('\ufeff').strip(); json.loads(raw); open('app/google-services.json','w',encoding='utf-8').write(raw)"
               echo "app/google-services.json restauré depuis le secret GitHub GOOGLE_SERVICES_JSON."
             elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > app/google-services.json
+              python3 -c "import os, base64, json; b=''.join(os.environ['GOOGLE_SERVICES_JSON_BASE64'].split()); raw=base64.b64decode(b).decode('utf-8').lstrip('\ufeff').strip(); json.loads(raw); open('app/google-services.json','w',encoding='utf-8').write(raw)"
               echo "app/google-services.json restauré depuis le secret GitHub GOOGLE_SERVICES_JSON_BASE64."
             fi
           fi
@@ -69,15 +69,19 @@ jobs:
             echo "- ✅ **app/google-services.json** : présent et valide (\`com.aistudio.syndicpro.rkvmtq\`)" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::warning::app/google-services.json absent (ni dans le dépôt GitHub, ni dans le secret GOOGLE_SERVICES_JSON). Google Sign-In et Firestore seront désactivés dans cet APK."
-            echo "- ❌ **app/google-services.json** : ABSENT — ajoutez le fichier dans \`app/\` ou le secret \`GOOGLE_SERVICES_JSON\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- ❌ **app/google-services.json** : ABSENT — ajoutez le secret \`GOOGLE_SERVICES_JSON\` ou le fichier dans \`app/\`" >> "$GITHUB_STEP_SUMMARY"
           fi
-          if [ -s app/src/main/res/values/firebase_applet_config.xml ]; then
-            echo "firebase_applet_config.xml OK."
-            echo "- ✅ **firebase_applet_config.xml** : présent" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::warning::firebase_applet_config.xml absent. Resynchronisez depuis AI Studio pour activer Firestore."
-            echo "- ❌ **firebase_applet_config.xml** : ABSENT — resynchronisez depuis AI Studio" >> "$GITHUB_STEP_SUMMARY"
+          if [ ! -s app/src/main/res/values/firebase_applet_config.xml ]; then
+            mkdir -p app/src/main/res/values
+            cat > app/src/main/res/values/firebase_applet_config.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8" standalone="no"?>
+          <resources>
+              <string name="firestore_database_id" translatable="false">ai-studio-android-residenc-3b54db34-ac80-4969-93b1-334beeed5735</string>
+          </resources>
+          EOF
+            echo "firebase_applet_config.xml recréé automatiquement."
           fi
+          echo "- ✅ **firebase_applet_config.xml** : prêt" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Cache persistant du keystore (si absent du dépôt)
         id: keystore_cache
@@ -91,11 +95,11 @@ jobs:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -s debug.keystore.base64 ]; then
-            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+            tr -d ' \t\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
             echo "debug.keystore restauré depuis debug.keystore.base64 du dépôt."
             echo "- ✅ **Signature APK** : clé stable depuis \`debug.keystore.base64\` (dépôt)" >> "$GITHUB_STEP_SUMMARY"
           elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > debug.keystore
+            python3 -c "import os, base64; b=''.join(os.environ['DEBUG_KEYSTORE_BASE64'].split()); open('debug.keystore','wb').write(base64.b64decode(b))"
             echo "debug.keystore restauré depuis le secret GitHub DEBUG_KEYSTORE_BASE64."
             echo "- ✅ **Signature APK** : clé stable depuis le secret \`DEBUG_KEYSTORE_BASE64\`" >> "$GITHUB_STEP_SUMMARY"
           elif [ -s debug.keystore ]; then
@@ -114,8 +118,17 @@ jobs:
             echo "::warning::Nouveau debug.keystore généré (sera conservé en cache pour les prochaines mises à jour). Pour Google Sign-In, ajoutez le secret DEBUG_KEYSTORE_BASE64."
             echo "- ⚠️ **Signature APK** : nouvelle clé générée (Google Sign-In requiert \`DEBUG_KEYSTORE_BASE64\`)" >> "$GITHUB_STEP_SUMMARY"
           fi
-          echo "Empreinte SHA-1 de signature de l'APK :"
-          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true
+          SHA1_LINE=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep "SHA1:" | head -n 1 || true)
+          echo "$SHA1_LINE"
+          if [ -s app/google-services.json ] && [ -n "$SHA1_LINE" ]; then
+            SHA1_NORM=$(echo "$SHA1_LINE" | sed 's/.*SHA1:[[:space:]]*//' | tr -d ':' | tr '[:upper:]' '[:lower:]')
+            if python3 -c "import json, sys; d=json.load(open('app/google-services.json')); hashes=[o.get('android_info',{}).get('certificate_hash','').lower() for c in d.get('client',[]) if c['client_info']['android_client_info']['package_name']=='com.aistudio.syndicpro.rkvmtq' for o in c.get('oauth_client',[])]; sys.exit(0 if '$SHA1_NORM' in hashes else 1)"; then
+              echo "- ✅ **Correspondance SHA-1 Google Sign-In** : OK (\`$SHA1_NORM\`)" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::Le SHA-1 de debug.keystore ($SHA1_NORM) ne correspond pas à app/google-services.json. Ajoutez le secret DEBUG_KEYSTORE_BASE64 du projet."
+              echo "- ❌ **Correspondance SHA-1 Google Sign-In** : différente — ajoutez le secret \`DEBUG_KEYSTORE_BASE64\`" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
 
       - name: Compiler l'APK Debug
         run: |

@@ -9,6 +9,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -138,7 +139,7 @@ object CloudAuthHelper {
         val googleIdOption = GetGoogleIdOption.Builder()
             .setFilterByAuthorizedAccounts(true)
             .setServerClientId(clientId)
-            .setAutoSelectEnabled(true)
+            .setAutoSelectEnabled(false)
             .build()
         val request = GetCredentialRequest.Builder()
             .addCredentialOption(googleIdOption)
@@ -210,11 +211,20 @@ object CloudAuthHelper {
             } catch (e: GetCredentialCancellationException) {
                 Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
                 onAuthCancelled()
+            } catch (e: NoCredentialException) {
+                Log.w(TAG, "No Google credential available: ${e.message}", e)
+                onAuthError("Aucun compte Google disponible sur cet appareil ou empreinte SHA-1 non reconnue.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Google Sign-In failed", e)
-                onAuthError(e.localizedMessage ?: "Échec de connexion au compte Google.")
+                val msg = e.localizedMessage.orEmpty()
+                val friendly = when {
+                    msg.contains("10:") || msg.contains("DEVELOPER_ERROR", ignoreCase = true) ->
+                        "Signature APK non reconnue par Google (SHA-1 différent). Utilisez le debug.keystore du projet."
+                    else -> msg.ifBlank { "Échec de connexion au compte Google." }
+                }
+                onAuthError(friendly)
             }
         }
     }

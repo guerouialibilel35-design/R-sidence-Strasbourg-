@@ -1,0 +1,303 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.model.AccountingFilter
+import com.example.data.model.LedgerCategory
+import com.example.data.model.LedgerEntryEntity
+import com.example.data.model.LedgerType
+import com.example.data.model.PaymentMethod
+import com.example.ui.SyndicUiState
+import com.example.ui.components.CompactTag
+import com.example.ui.components.EmptyStateView
+import com.example.ui.components.ExpenseDonutChart
+import com.example.ui.components.SyndicCard
+import com.example.ui.components.categoryIcon
+import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.EmeraldPrimaryDark
+import com.example.ui.theme.LocalSyndicColors
+import com.example.ui.theme.MonoAmountStyle
+import com.example.util.Formatters
+
+@Composable
+fun AccountingScreen(
+    state: SyndicUiState,
+    onFilterChange: (AccountingFilter) -> Unit,
+    onAddEntry: (LedgerType) -> Unit,
+    onEditEntry: (LedgerEntryEntity) -> Unit,
+    onDeleteEntry: (LedgerEntryEntity) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val currency = state.settings.currencySymbol
+    val semantic = LocalSyndicColors.current
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Comptabilité immeuble",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Suivi détaillé des recettes, charges et factures",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Carte solde net avec dégradé émeraude
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                    color = Color.Transparent
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(listOf(EmeraldPrimaryDark, EmeraldPrimary))
+                            )
+                            .padding(20.dp)
+                    ) {
+                        Column {
+                            Text(
+                                text = "SOLDE NET DE LA RÉSIDENCE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.78f)
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = Formatters.money(state.netBalance, currency),
+                                style = MonoAmountStyle.copy(fontSize = 30.sp),
+                                color = Color.White
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Total recettes",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White.copy(alpha = 0.75f)
+                                    )
+                                    Text(
+                                        Formatters.money(state.totalIncomeAllTime, currency),
+                                        style = MonoAmountStyle.copy(fontSize = 15.sp),
+                                        color = Color(0xFF9BF0D5)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Total dépenses",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White.copy(alpha = 0.75f)
+                                    )
+                                    Text(
+                                        Formatters.money(state.totalExpenseAllTime, currency),
+                                        style = MonoAmountStyle.copy(fontSize = 15.sp),
+                                        color = Color(0xFFFFC1B8)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Répartition des dépenses
+            item {
+                SyndicCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Répartition des dépenses",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        ExpenseDonutChart(
+                            items = state.expenseBreakdown,
+                            totalExpense = state.totalExpenseAllTime,
+                            currency = currency
+                        )
+                    }
+                }
+            }
+
+            // Filtres Tout / Recettes / Dépenses
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AccountingFilter.entries.forEach { filter ->
+                        FilterChip(
+                            selected = state.accountingFilter == filter,
+                            onClick = { onFilterChange(filter) },
+                            label = { Text(filter.labelFr) },
+                            modifier = Modifier.testTag("accounting_filter_${filter.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            if (state.filteredLedgerEntries.isEmpty()) {
+                item {
+                    EmptyStateView(
+                        icon = Icons.Rounded.ReceiptLong,
+                        title = "Aucune écriture",
+                        subtitle = "Ajoutez une recette ou une dépense avec le bouton + ci-dessous."
+                    )
+                }
+            } else {
+                items(state.filteredLedgerEntries, key = { it.syncId }) { entry ->
+                    val isIncome = entry.type == LedgerType.RECETTE.name
+                    val cat = LedgerCategory.fromName(entry.category)
+                    val method = PaymentMethod.fromName(entry.method)
+                    SyndicCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (entry.linkedPaymentSyncId == null) onEditEntry(entry)
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isIncome) semantic.paidContainer else semantic.overdueContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    categoryIcon(cat),
+                                    contentDescription = cat.labelFr,
+                                    tint = if (isIncome) semantic.paid else semantic.overdue,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = entry.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${cat.labelFr} · ${method.labelFr} · ${Formatters.dateShort(entry.entryDate)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (entry.receiptRef.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    CompactTag(
+                                        text = entry.receiptRef,
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        monospace = true
+                                    )
+                                }
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = Formatters.signedMoney(entry.amount, isIncome, currency),
+                                    style = MonoAmountStyle.copy(fontSize = 14.sp),
+                                    color = if (isIncome) semantic.income else semantic.expense
+                                )
+                                IconButton(
+                                    onClick = { onDeleteEntry(entry) },
+                                    modifier = Modifier.testTag("delete_ledger_${entry.syncId}")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Supprimer l'écriture",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        FloatingActionButton(
+            onClick = {
+                val defaultType = if (state.accountingFilter == AccountingFilter.RECETTES) {
+                    LedgerType.RECETTE
+                } else LedgerType.DEPENSE
+                onAddEntry(defaultType)
+            },
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 16.dp)
+                .testTag("add_ledger_fab")
+        ) {
+            Row(modifier = Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Add, contentDescription = "Nouvelle écriture")
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Écriture", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}

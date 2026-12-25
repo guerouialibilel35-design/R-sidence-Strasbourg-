@@ -1,0 +1,527 @@
+package com.example.ui
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.data.model.LedgerEntryEntity
+import com.example.data.model.LedgerType
+import com.example.data.model.PaymentEntity
+import com.example.data.model.ResidentEntity
+import com.example.data.model.SyncTransport
+import com.example.data.repository.ResidentMonthSummary
+import com.example.ui.components.AddEditLedgerDialog
+import com.example.ui.components.AddEditResidentDialog
+import com.example.ui.components.ConfirmDeleteDialog
+import com.example.ui.components.RecordPaymentDialog
+import com.example.ui.screens.AccountingScreen
+import com.example.ui.screens.ArrearsScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.ResidentDetailScreen
+import com.example.ui.screens.ResidentsScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SyncScreen
+import com.example.util.MonthUtils
+import com.example.util.NotificationHelper
+
+private object Routes {
+    const val DASHBOARD = "dashboard"
+    const val RESIDENTS = "residents"
+    const val ACCOUNTING = "accounting"
+    const val SYNC = "sync"
+    const val ARREARS = "arrears"
+    const val SETTINGS = "settings"
+    const val RESIDENT_DETAIL = "resident_detail/{residentId}"
+    fun residentDetail(id: String) = "resident_detail/$id"
+}
+
+private data class NavTab(
+    val route: String,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+)
+
+private val primaryTabs = listOf(
+    NavTab(Routes.DASHBOARD, "Tableau", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard),
+    NavTab(Routes.RESIDENTS, "Voisins", Icons.Rounded.Groups, Icons.Outlined.Groups),
+    NavTab(Routes.ACCOUNTING, "Compta", Icons.Rounded.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet),
+    NavTab(Routes.SYNC, "Sync", Icons.Rounded.Sync, Icons.Outlined.Sync)
+)
+
+@Composable
+fun SyndicApp(viewModel: SyndicViewModel) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val navController = rememberNavController()
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntry?.destination?.route ?: Routes.DASHBOARD
+    val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+
+    // États des modales
+    var showAddEditResident by remember { mutableStateOf(false) }
+    var editingResident by remember { mutableStateOf<ResidentEntity?>(null) }
+    var paymentTarget by remember { mutableStateOf<Triple<ResidentEntity, String, Double>?>(null) }
+    var showLedgerDialog by remember { mutableStateOf<Pair<LedgerType, LedgerEntryEntity?>?>(null) }
+    var deletingResident by remember { mutableStateOf<ResidentEntity?>(null) }
+    var deletingPayment by remember { mutableStateOf<PaymentEntity?>(null) }
+    var deletingLedger by remember { mutableStateOf<LedgerEntryEntity?>(null) }
+
+    // Permissions runtime (Bluetooth, Wi-Fi Direct, Notifications)
+    var pendingSyncAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val syncPermissionsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        pendingSyncAction?.invoke()
+        pendingSyncAction = null
+    }
+    var pendingNotifAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        pendingNotifAction?.invoke()
+        pendingNotifAction = null
+    }
+
+    fun withSyncPermissions(transport: SyncTransport, action: () -> Unit) {
+        val perms = viewModel.syncCoordinator.requiredPermissionsFor(transport)
+        pendingSyncAction = action
+        syncPermissionsLauncher.launch(perms)
+    }
+
+    fun withNotifPermission(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !NotificationHelper.hasNotificationPermission(context)) {
+            pendingNotifAction = action
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            action()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.toastMessage.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val showChrome = currentRoute in primaryTabs.map { it.route }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            contentWindowInsets = WindowInsets.safeDrawing,
+            bottomBar = {
+                if (showChrome && !useRail) {
+                    NavigationBar(
+                        windowInsets = WindowInsets.navigationBars,
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        primaryTabs.forEach { tab ->
+                            val selected = currentRoute == tab.route
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    if (!selected) {
+                                        navController.navigate(tab.route) {
+                                            popUpTo(Routes.DASHBOARD) { saveState = true }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    }
+                                },
+                                icon = {
+                                    TabIconWithBadge(
+                                        tab = tab,
+                                        selected = selected,
+                                        unpaidCount = state.unpaidResidentsCount,
+                                        pendingSync = state.pendingSyncCount
+                                    )
+                                },
+                                label = { Text(tab.label, maxLines = 1) },
+                                modifier = Modifier.testTag("nav_${tab.route}")
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (showChrome && useRail) {
+                    NavigationRail(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                    ) {
+                        primaryTabs.forEach { tab ->
+                            val selected = currentRoute == tab.route
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = {
+                                    if (!selected) {
+                                        navController.navigate(tab.route) {
+                                            popUpTo(Routes.DASHBOARD) { saveState = true }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    }
+                                },
+                                icon = {
+                                    TabIconWithBadge(
+                                        tab = tab,
+                                        selected = selected,
+                                        unpaidCount = state.unpaidResidentsCount,
+                                        pendingSync = state.pendingSyncCount
+                                    )
+                                },
+                                label = { Text(tab.label, maxLines = 1) },
+                                modifier = Modifier.testTag("rail_${tab.route}")
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = Routes.DASHBOARD
+                    ) {
+                        composable(Routes.DASHBOARD) {
+                            DashboardScreen(
+                                state = state,
+                                onOpenResidents = {
+                                    navController.navigate(Routes.RESIDENTS) {
+                                        popUpTo(Routes.DASHBOARD) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                onOpenArrears = { navController.navigate(Routes.ARREARS) },
+                                onOpenAccounting = {
+                                    navController.navigate(Routes.ACCOUNTING) {
+                                        popUpTo(Routes.DASHBOARD) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                onOpenSync = {
+                                    navController.navigate(Routes.SYNC) {
+                                        popUpTo(Routes.DASHBOARD) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                                onQuickAddExpense = { showLedgerDialog = LedgerType.DEPENSE to null },
+                                onQuickRecordPayment = {
+                                    val firstUnpaid = state.arrearsSummaries.firstOrNull() ?: state.residentSummaries.firstOrNull()
+                                    if (firstUnpaid != null) {
+                                        paymentTarget = Triple(
+                                            firstUnpaid.resident,
+                                            state.selectedMonthKey,
+                                            firstUnpaid.remainingForMonth.coerceAtLeast(firstUnpaid.resident.monthlyFee)
+                                        )
+                                    } else {
+                                        editingResident = null
+                                        showAddEditResident = true
+                                    }
+                                },
+                                onToggleRole = { viewModel.setUserRole(it) }
+                            )
+                        }
+
+                        composable(Routes.RESIDENTS) {
+                            ResidentsScreen(
+                                state = state,
+                                onSearchChange = viewModel::setSearchQuery,
+                                onFilterChange = viewModel::setResidentFilter,
+                                onPrevMonth = { viewModel.shiftSelectedMonth(-1) },
+                                onNextMonth = { viewModel.shiftSelectedMonth(1) },
+                                onOpenResidentDetail = { id -> navController.navigate(Routes.residentDetail(id)) },
+                                onQuickPay = { summary: ResidentMonthSummary ->
+                                    paymentTarget = Triple(
+                                        summary.resident,
+                                        state.selectedMonthKey,
+                                        summary.remainingForMonth.coerceAtLeast(summary.resident.monthlyFee)
+                                    )
+                                },
+                                onAddResident = {
+                                    editingResident = null
+                                    showAddEditResident = true
+                                }
+                            )
+                        }
+
+                        composable(Routes.ACCOUNTING) {
+                            AccountingScreen(
+                                state = state,
+                                onFilterChange = viewModel::setAccountingFilter,
+                                onAddEntry = { type -> showLedgerDialog = type to null },
+                                onEditEntry = { entry -> showLedgerDialog = LedgerType.fromName(entry.type) to entry },
+                                onDeleteEntry = { deletingLedger = it }
+                            )
+                        }
+
+                        composable(Routes.SYNC) {
+                            SyncScreen(
+                                state = state,
+                                onSelectTransport = { transport ->
+                                    viewModel.selectSyncTransport(transport)
+                                    if (transport == SyncTransport.BLUETOOTH) {
+                                        withSyncPermissions(transport) { viewModel.refreshBluetoothPeers() }
+                                    }
+                                },
+                                onSetRole = viewModel::setUserRole,
+                                onToggleAutoSync = viewModel::setAutoSyncEnabled,
+                                onStartScan = { transport ->
+                                    withSyncPermissions(transport) { viewModel.startPeerDiscovery(transport) }
+                                },
+                                onToggleListening = {
+                                    withSyncPermissions(SyncTransport.BLUETOOTH) { viewModel.toggleBluetoothListening() }
+                                },
+                                onConnectPeer = { peer ->
+                                    withSyncPermissions(peer.transport) { viewModel.connectToPeer(peer) }
+                                },
+                                onDisconnect = viewModel::disconnectPeer,
+                                onTriggerSync = viewModel::triggerManualSync,
+                                onOpenSettings = { navController.navigate(Routes.SETTINGS) }
+                            )
+                        }
+
+                        composable(Routes.ARREARS) {
+                            ArrearsScreen(
+                                state = state,
+                                onBack = { navController.popBackStack() },
+                                onNotifyAll = {
+                                    withNotifPermission { viewModel.sendGlobalArrearsNotification(context) }
+                                },
+                                onNotifyResident = { summary ->
+                                    withNotifPermission { viewModel.sendReminderNotification(context, summary) }
+                                },
+                                onSmsResident = { summary -> viewModel.openSmsReminder(context, summary) },
+                                onQuickPay = { summary ->
+                                    val targetMonth = summary.unpaidMonths.firstOrNull() ?: MonthUtils.currentMonthKey()
+                                    paymentTarget = Triple(summary.resident, targetMonth, summary.resident.monthlyFee)
+                                },
+                                onOpenResident = { id -> navController.navigate(Routes.residentDetail(id)) }
+                            )
+                        }
+
+                        composable(Routes.SETTINGS) {
+                            SettingsScreen(
+                                state = state,
+                                onBack = { navController.popBackStack() },
+                                onSaveResidence = viewModel::updateResidenceSettings,
+                                onUpdateReminders = viewModel::setRemindersConfig,
+                                onTestNotification = {
+                                    withNotifPermission { viewModel.sendGlobalArrearsNotification(context) }
+                                },
+                                onResetSampleData = viewModel::resetToSampleData,
+                                onClearAllData = viewModel::clearAllResidenceData
+                            )
+                        }
+
+                        composable(
+                            route = Routes.RESIDENT_DETAIL,
+                            arguments = listOf(navArgument("residentId") { type = NavType.StringType })
+                        ) { backStackEntry ->
+                            val residentId = backStackEntry.arguments?.getString("residentId") ?: return@composable
+                            val summary = state.residentSummaries.firstOrNull { it.resident.syncId == residentId }
+                            if (summary != null) {
+                                val resPayments = state.payments
+                                    .filter { it.residentSyncId == residentId }
+                                    .sortedByDescending { it.paymentDate }
+                                ResidentDetailScreen(
+                                    summary = summary,
+                                    payments = resPayments,
+                                    currency = state.settings.currencySymbol,
+                                    onBack = { navController.popBackStack() },
+                                    onEdit = {
+                                        editingResident = summary.resident
+                                        showAddEditResident = true
+                                    },
+                                    onDelete = { deletingResident = summary.resident },
+                                    onRecordPaymentForMonth = { mk, amt ->
+                                        paymentTarget = Triple(summary.resident, mk, amt)
+                                    },
+                                    onDeletePayment = { deletingPayment = it },
+                                    onCall = { viewModel.callResident(context, summary.resident.phone) },
+                                    onSendSms = { viewModel.openSmsReminder(context, summary) },
+                                    onSendNotification = {
+                                        withNotifPermission { viewModel.sendReminderNotification(context, summary) }
+                                    }
+                                )
+                            } else {
+                                LaunchedEffect(residentId) { navController.popBackStack() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Modales ---
+    if (showAddEditResident) {
+        AddEditResidentDialog(
+            existing = editingResident,
+            defaultMonthlyFee = state.settings.defaultMonthlyFee,
+            currency = state.settings.currencySymbol,
+            onDismiss = { showAddEditResident = false; editingResident = null },
+            onSave = { apt, bld, floor, name, phone, email, type, fee, moveIn, notes ->
+                viewModel.saveResident(
+                    editingResident?.syncId, apt, bld, floor, name,
+                    phone, email, type, fee, moveIn, notes
+                )
+                showAddEditResident = false
+                editingResident = null
+            }
+        )
+    }
+
+    paymentTarget?.let { (resident, monthKey, suggested) ->
+        RecordPaymentDialog(
+            resident = resident,
+            initialMonthKey = monthKey,
+            suggestedAmount = suggested,
+            currency = state.settings.currencySymbol,
+            onDismiss = { paymentTarget = null },
+            onConfirm = { mk, amt, method, notes ->
+                viewModel.recordPayment(resident, mk, amt, method, notes)
+                paymentTarget = null
+            }
+        )
+    }
+
+    showLedgerDialog?.let { (initialType, existing) ->
+        AddEditLedgerDialog(
+            initialType = initialType,
+            existing = existing,
+            currency = state.settings.currencySymbol,
+            onDismiss = { showLedgerDialog = null },
+            onSave = { type, category, title, desc, amt, method, ref ->
+                viewModel.saveLedgerEntry(existing, type, category, title, desc, amt, method, ref)
+                showLedgerDialog = null
+            }
+        )
+    }
+
+    deletingResident?.let { res ->
+        ConfirmDeleteDialog(
+            title = "Supprimer ${res.fullName} ?",
+            message = "L'appartement ${res.apartmentNumber} sera retiré de la liste (la suppression sera synchronisée au prochain échange P2P).",
+            onDismiss = { deletingResident = null },
+            onConfirm = {
+                viewModel.deleteResident(res)
+                deletingResident = null
+                navController.popBackStack()
+            }
+        )
+    }
+
+    deletingPayment?.let { pay ->
+        ConfirmDeleteDialog(
+            title = "Annuler ce paiement ?",
+            message = "Le reçu ${pay.receiptRef} sera annulé et retiré de la comptabilité.",
+            confirmLabel = "Annuler le reçu",
+            onDismiss = { deletingPayment = null },
+            onConfirm = {
+                viewModel.deletePayment(pay)
+                deletingPayment = null
+            }
+        )
+    }
+
+    deletingLedger?.let { entry ->
+        ConfirmDeleteDialog(
+            title = "Supprimer cette écriture ?",
+            message = "« ${entry.title} » sera retirée du livre comptable.",
+            onDismiss = { deletingLedger = null },
+            onConfirm = {
+                viewModel.deleteLedgerEntry(entry)
+                deletingLedger = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun TabIconWithBadge(
+    tab: NavTab,
+    selected: Boolean,
+    unpaidCount: Int,
+    pendingSync: Int
+) {
+    val icon = if (selected) tab.selectedIcon else tab.unselectedIcon
+    val badgeValue = when (tab.route) {
+        Routes.RESIDENTS -> unpaidCount
+        Routes.SYNC -> pendingSync
+        else -> 0
+    }
+    if (badgeValue > 0) {
+        BadgedBox(
+            badge = {
+                Badge { Text(badgeValue.toString()) }
+            }
+        ) {
+            Icon(icon, contentDescription = tab.label)
+        }
+    } else {
+        Icon(icon, contentDescription = tab.label)
+    }
+}

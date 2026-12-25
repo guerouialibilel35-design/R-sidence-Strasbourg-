@@ -1,0 +1,6 @@
+{
+  "name": "Residence Strasbourg",
+  "description": "Suivi des mensualités, impayés, comptabilité de résidence et synchronisation hors ligne Bluetooth / Wi-Fi Direct entre syndic et gardien.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

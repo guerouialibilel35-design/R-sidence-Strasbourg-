@@ -1,0 +1,214 @@
+package com.example.sync
+
+import com.example.data.model.LedgerEntryEntity
+import com.example.data.model.PaymentEntity
+import com.example.data.model.ResidentEntity
+import com.example.data.model.SyncTransport
+import com.example.data.repository.SyncDeltaSnapshot
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+
+data class SyncResidentDto(
+    val syncId: String,
+    val apartmentNumber: String,
+    val building: String,
+    val floor: Int,
+    val fullName: String,
+    val phone: String,
+    val email: String,
+    val residentType: String,
+    val monthlyFee: Double,
+    val moveInDate: String,
+    val notes: String,
+    val updatedAt: Long,
+    val isDeleted: Boolean,
+    val originDevice: String
+)
+
+data class SyncPaymentDto(
+    val syncId: String,
+    val residentSyncId: String,
+    val periodMonth: String,
+    val amountPaid: Double,
+    val expectedAmount: Double,
+    val paymentDate: Long,
+    val method: String,
+    val receiptRef: String,
+    val collectedByRole: String,
+    val notes: String,
+    val updatedAt: Long,
+    val isDeleted: Boolean,
+    val originDevice: String
+)
+
+data class SyncLedgerDto(
+    val syncId: String,
+    val type: String,
+    val category: String,
+    val title: String,
+    val description: String,
+    val amount: Double,
+    val entryDate: Long,
+    val method: String,
+    val receiptRef: String,
+    val recordedByRole: String,
+    val linkedPaymentSyncId: String?,
+    val updatedAt: Long,
+    val isDeleted: Boolean,
+    val originDevice: String
+)
+
+data class SyncPacket(
+    val packetType: String, // "SYNC_FULL", "SYNC_DELTA", "SYNC_ACK"
+    val senderName: String,
+    val senderRole: String,
+    val timestamp: Long,
+    val residents: List<SyncResidentDto> = emptyList(),
+    val payments: List<SyncPaymentDto> = emptyList(),
+    val ledgerEntries: List<SyncLedgerDto> = emptyList(),
+    val ackCount: Int = 0
+) {
+    fun toSnapshot(): SyncDeltaSnapshot = SyncDeltaSnapshot(
+        residents = residents.map {
+            ResidentEntity(
+                syncId = it.syncId,
+                apartmentNumber = it.apartmentNumber,
+                building = it.building,
+                floor = it.floor,
+                fullName = it.fullName,
+                phone = it.phone,
+                email = it.email,
+                residentType = it.residentType,
+                monthlyFee = it.monthlyFee,
+                moveInDate = it.moveInDate,
+                notes = it.notes,
+                updatedAt = it.updatedAt,
+                isDeleted = it.isDeleted,
+                originDevice = it.originDevice,
+                isPendingSync = false
+            )
+        },
+        payments = payments.map {
+            PaymentEntity(
+                syncId = it.syncId,
+                residentSyncId = it.residentSyncId,
+                periodMonth = it.periodMonth,
+                amountPaid = it.amountPaid,
+                expectedAmount = it.expectedAmount,
+                paymentDate = it.paymentDate,
+                method = it.method,
+                receiptRef = it.receiptRef,
+                collectedByRole = it.collectedByRole,
+                notes = it.notes,
+                updatedAt = it.updatedAt,
+                isDeleted = it.isDeleted,
+                originDevice = it.originDevice,
+                isPendingSync = false
+            )
+        },
+        ledgerEntries = ledgerEntries.map {
+            LedgerEntryEntity(
+                syncId = it.syncId,
+                type = it.type,
+                category = it.category,
+                title = it.title,
+                description = it.description,
+                amount = it.amount,
+                entryDate = it.entryDate,
+                method = it.method,
+                receiptRef = it.receiptRef,
+                recordedByRole = it.recordedByRole,
+                linkedPaymentSyncId = it.linkedPaymentSyncId,
+                updatedAt = it.updatedAt,
+                isDeleted = it.isDeleted,
+                originDevice = it.originDevice,
+                isPendingSync = false
+            )
+        }
+    )
+
+    companion object {
+        fun fromSnapshot(
+            type: String,
+            senderName: String,
+            senderRole: String,
+            snapshot: SyncDeltaSnapshot
+        ): SyncPacket = SyncPacket(
+            packetType = type,
+            senderName = senderName,
+            senderRole = senderRole,
+            timestamp = System.currentTimeMillis(),
+            residents = snapshot.residents.map {
+                SyncResidentDto(
+                    syncId = it.syncId, apartmentNumber = it.apartmentNumber,
+                    building = it.building, floor = it.floor, fullName = it.fullName,
+                    phone = it.phone, email = it.email, residentType = it.residentType,
+                    monthlyFee = it.monthlyFee, moveInDate = it.moveInDate,
+                    notes = it.notes, updatedAt = it.updatedAt, isDeleted = it.isDeleted,
+                    originDevice = it.originDevice
+                )
+            },
+            payments = snapshot.payments.map {
+                SyncPaymentDto(
+                    syncId = it.syncId, residentSyncId = it.residentSyncId,
+                    periodMonth = it.periodMonth, amountPaid = it.amountPaid,
+                    expectedAmount = it.expectedAmount, paymentDate = it.paymentDate,
+                    method = it.method, receiptRef = it.receiptRef,
+                    collectedByRole = it.collectedByRole, notes = it.notes,
+                    updatedAt = it.updatedAt, isDeleted = it.isDeleted,
+                    originDevice = it.originDevice
+                )
+            },
+            ledgerEntries = snapshot.ledgerEntries.map {
+                SyncLedgerDto(
+                    syncId = it.syncId, type = it.type, category = it.category,
+                    title = it.title, description = it.description, amount = it.amount,
+                    entryDate = it.entryDate, method = it.method, receiptRef = it.receiptRef,
+                    recordedByRole = it.recordedByRole, linkedPaymentSyncId = it.linkedPaymentSyncId,
+                    updatedAt = it.updatedAt, isDeleted = it.isDeleted,
+                    originDevice = it.originDevice
+                )
+            }
+        )
+    }
+}
+
+object SyncJsonCodec {
+    private val moshi: Moshi = Moshi.Builder()
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
+    private val adapter = moshi.adapter(SyncPacket::class.java)
+
+    fun encode(packet: SyncPacket): String = adapter.toJson(packet)
+    fun decode(rawJson: String): SyncPacket? = runCatching { adapter.fromJson(rawJson) }.getOrNull()
+}
+
+data class PeerDevice(
+    val id: String,
+    val name: String,
+    val address: String,
+    val transport: SyncTransport,
+    val isPaired: Boolean = false
+)
+
+enum class ConnectionPhase(val labelFr: String) {
+    IDLE("Hors ligne · Prêt"),
+    DISCOVERING("Recherche d'appareils…"),
+    LISTENING("En attente de connexion…"),
+    CONNECTING("Connexion en cours…"),
+    CONNECTED("Connecté en temps réel"),
+    ERROR("Erreur de connexion")
+}
+
+data class SyncUiState(
+    val activeTransport: SyncTransport = SyncTransport.BLUETOOTH,
+    val phase: ConnectionPhase = ConnectionPhase.IDLE,
+    val connectedPeerName: String? = null,
+    val connectedPeerTransport: SyncTransport? = null,
+    val statusMessage: String = "Mode hors ligne actif · Toutes les données sont enregistrées localement.",
+    val isScanning: Boolean = false,
+    val isListening: Boolean = false,
+    val isSyncingNow: Boolean = false,
+    val bluetoothPeers: List<PeerDevice> = emptyList(),
+    val wifiDirectPeers: List<PeerDevice> = emptyList()
+)

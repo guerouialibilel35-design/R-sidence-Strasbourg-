@@ -12,6 +12,7 @@ import com.example.data.model.ResidentEntity
 import com.example.data.repository.SyncDeltaSnapshot
 import com.example.util.AttachmentStorage
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FieldValue
@@ -37,19 +38,34 @@ data class CloudRestorePayload(
 
 class CloudBackupRepository(
     private val context: Context,
-    private val db: FirebaseFirestore
+    private val injectedDb: FirebaseFirestore? = null
 ) {
-    constructor(context: Context) : this(
-        context.applicationContext,
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    private fun requireDb(): FirebaseFirestore {
+        injectedDb?.let { return it }
+        if (FirebaseApp.getApps(context.applicationContext).isEmpty()) {
+            val initialized = runCatching { FirebaseApp.initializeApp(context.applicationContext) }.getOrNull()
+            if (initialized == null) {
+                throw IllegalStateException("Firebase n'est pas configuré dans cet APK (ajoutez app/google-services.json).")
+            }
+        }
+        val dbId = runCatching {
+            val resId = context.resources.getIdentifier("firestore_database_id", "string", context.packageName)
+            if (resId != 0) context.getString(resId) else ""
+        }.getOrDefault("")
+        return if (dbId.isNotBlank()) {
+            FirebaseFirestore.getInstance(dbId)
+        } else {
+            throw IllegalStateException("Identifiant de base Firestore manquant (firebase_applet_config.xml).")
+        }
+    }
 
-    private val auth = Firebase.auth
+    private fun currentUserIdOrNull(): String? {
+        if (FirebaseApp.getApps(context.applicationContext).isEmpty()) return null
+        return runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+    }
 
     private fun requireUserId(): String {
-        return auth.currentUser?.uid
+        return currentUserIdOrNull()
             ?: throw IllegalStateException("Connectez-vous avec Google pour sauvegarder en ligne.")
     }
 
@@ -83,8 +99,9 @@ class CloudBackupRepository(
         snapshot: SyncDeltaSnapshot,
         settings: AppSettings
     ): Result<CloudBackupStats> {
-        var currentPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        var currentPath = "users/${currentUserIdOrNull() ?: "unauthenticated"}"
         return try {
+            val db = requireDb()
             val uid = requireUserId()
             val userDoc = db.collection("users").document(uid)
 
@@ -273,8 +290,9 @@ class CloudBackupRepository(
     }
 
     suspend fun downloadFullBackup(): Result<CloudRestorePayload> {
-        var currentPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        var currentPath = "users/${currentUserIdOrNull() ?: "unauthenticated"}"
         return try {
+            val db = requireDb()
             val uid = requireUserId()
             val userDoc = db.collection("users").document(uid)
 

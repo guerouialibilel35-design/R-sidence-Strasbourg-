@@ -18,4 +18,10 @@ class ExampleRobolectricTest {
     val appName = context.getString(R.string.app_name)
     assertTrue("Expected non-blank app_name", appName.isNotBlank())
   }
+  @Test
+  fun `syndic view model initializes without crashing`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val vm = com.example.ui.SyndicViewModel(app)
+    assertTrue("Expected ViewModel uiState non-null", vm.uiState.value.selectedMonthKey.isNotBlank())
+  }
 }

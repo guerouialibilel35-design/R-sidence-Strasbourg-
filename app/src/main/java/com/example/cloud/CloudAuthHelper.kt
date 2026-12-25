@@ -15,6 +15,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -92,6 +93,12 @@ fun handleFirestoreError(exception: Throwable, operationType: OperationType, pat
 object CloudAuthHelper {
     private const val TAG = "Auth"
 
+    fun isFirebaseReady(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        if (FirebaseApp.getApps(appCtx).isNotEmpty()) return true
+        return runCatching { FirebaseApp.initializeApp(appCtx) != null }.getOrDefault(false)
+    }
+
     private fun resolveWebClientId(context: Context): String? {
         return try {
             val resId = context.resources.getIdentifier(
@@ -111,7 +118,11 @@ object CloudAuthHelper {
         onAuthSuccess: (FirebaseUser) -> Unit,
         onUnauthenticated: () -> Unit = {}
     ) {
-        Firebase.auth.currentUser?.let {
+        if (!isFirebaseReady(context)) {
+            onUnauthenticated()
+            return
+        }
+        runCatching { Firebase.auth.currentUser }.getOrNull()?.let {
             onAuthSuccess(it)
             return
         }
@@ -163,6 +174,10 @@ object CloudAuthHelper {
     ) {
         val activity = context.findActivity() ?: run {
             onAuthError("Impossible de lancer la connexion Google sans contexte d'activité.")
+            return
+        }
+        if (!isFirebaseReady(context)) {
+            onAuthError("Firebase n'est pas configuré dans cet APK (ajoutez app/google-services.json).")
             return
         }
         val clientId = resolveWebClientId(context) ?: run {
@@ -217,7 +232,7 @@ object CloudAuthHelper {
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed to clear credential state: ${e.message}")
                 } finally {
-                    Firebase.auth.signOut()
+                    runCatching { Firebase.auth.signOut() }
                     onSignOutComplete()
                 }
             }

@@ -19,7 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -43,6 +46,7 @@ import com.example.data.model.LedgerCategory
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.LedgerType
 import com.example.data.model.PaymentMethod
+import com.example.data.model.UserRole
 import com.example.ui.SyndicUiState
 import com.example.ui.components.CompactTag
 import com.example.ui.components.EmptyStateView
@@ -62,10 +66,12 @@ fun AccountingScreen(
     onAddEntry: (LedgerType) -> Unit,
     onEditEntry: (LedgerEntryEntity) -> Unit,
     onDeleteEntry: (LedgerEntryEntity) -> Unit,
+    onOpenExport: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val currency = state.settings.currencySymbol
     val semantic = LocalSyndicColors.current
+    val isAdmin = state.settings.userRole == UserRole.SYNDIC
 
     Box(
         modifier = modifier
@@ -78,17 +84,68 @@ fun AccountingScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Comptabilité immeuble",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = "Suivi détaillé des recettes, charges et factures",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Comptabilité immeuble",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = "Suivi détaillé des recettes, charges et factures",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (isAdmin) {
+                        FilledTonalButton(
+                            onClick = onOpenExport,
+                            modifier = Modifier.testTag("accounting_export_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.FileDownload,
+                                contentDescription = "Exporter la comptabilité",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Exporter", maxLines = 1)
+                        }
+                    }
+                }
+            }
+
+            if (!isAdmin) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Lock,
+                                contentDescription = "Lecture seule",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Lecture seule · Les modifications et l'export sont réservés à l'administrateur (Syndic).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
 
@@ -205,9 +262,9 @@ fun AccountingScreen(
                     val method = PaymentMethod.fromName(entry.method)
                     SyndicCard(
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            if (entry.linkedPaymentSyncId == null) onEditEntry(entry)
-                        }
+                        onClick = if (isAdmin && entry.linkedPaymentSyncId == null) {
+                            { onEditEntry(entry) }
+                        } else null
                     ) {
                         Row(
                             modifier = Modifier
@@ -269,22 +326,27 @@ fun AccountingScreen(
                                     }
                                 }
                             }
-                            Column(horizontalAlignment = Alignment.End) {
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                modifier = Modifier.padding(end = if (isAdmin) 0.dp else 8.dp)
+                            ) {
                                 Text(
                                     text = Formatters.signedMoney(entry.amount, isIncome, currency),
                                     style = MonoAmountStyle.copy(fontSize = 14.sp),
                                     color = if (isIncome) semantic.income else semantic.expense
                                 )
-                                IconButton(
-                                    onClick = { onDeleteEntry(entry) },
-                                    modifier = Modifier.testTag("delete_ledger_${entry.syncId}")
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Supprimer l'écriture",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                if (isAdmin) {
+                                    IconButton(
+                                        onClick = { onDeleteEntry(entry) },
+                                        modifier = Modifier.testTag("delete_ledger_${entry.syncId}")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Supprimer l'écriture",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -293,24 +355,26 @@ fun AccountingScreen(
             }
         }
 
-        FloatingActionButton(
-            onClick = {
-                val defaultType = if (state.accountingFilter == AccountingFilter.RECETTES) {
-                    LedgerType.RECETTE
-                } else LedgerType.DEPENSE
-                onAddEntry(defaultType)
-            },
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 16.dp)
-                .testTag("add_ledger_fab")
-        ) {
-            Row(modifier = Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Add, contentDescription = "Nouvelle écriture")
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Écriture", style = MaterialTheme.typography.labelLarge)
+        if (isAdmin) {
+            FloatingActionButton(
+                onClick = {
+                    val defaultType = if (state.accountingFilter == AccountingFilter.RECETTES) {
+                        LedgerType.RECETTE
+                    } else LedgerType.DEPENSE
+                    onAddEntry(defaultType)
+                },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 16.dp)
+                    .testTag("add_ledger_fab")
+            ) {
+                Row(modifier = Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Nouvelle écriture")
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Écriture", style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
     }

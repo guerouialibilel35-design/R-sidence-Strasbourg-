@@ -10,7 +10,9 @@ import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.PaymentEntity
 import com.example.data.model.ResidentEntity
 import com.example.data.repository.SyncDeltaSnapshot
+import com.example.util.AccountingReportExporter
 import com.example.util.AttachmentStorage
+import com.example.util.GeneratedReport
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
@@ -281,6 +283,47 @@ class CloudBackupRepository(
                     backupTimestamp = System.currentTimeMillis()
                 )
             )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, currentPath)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Enregistre un rapport comptable en ligne dans la collection `attachments` existante
+     * (ownerType = "LEDGER", ownerSyncId = "accounting-report") sans nécessiter de nouvelles règles Firestore.
+     * Retourne `true` si le fichier complet a été stocké en base64, `false` si seules les métadonnées ont été enregistrées (> 512 Ko).
+     */
+    suspend fun uploadReportToCloud(report: GeneratedReport): Result<Boolean> {
+        var currentPath = "users/${currentUserIdOrNull() ?: "unauthenticated"}/attachments"
+        return try {
+            val db = requireDb()
+            val uid = requireUserId()
+            val docId = safeDocId("rpt_${report.fileName}")
+            val ref = db.collection("users").document(uid).collection("attachments").document(docId)
+            currentPath = ref.path
+            val base64 = AccountingReportExporter.readBase64ForCloud(report.file)
+            val includeContent = base64 != null && base64.length <= 700_000
+            val payload = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "ownerType" to "LEDGER",
+                "ownerSyncId" to "accounting-report",
+                "displayName" to report.fileName.take(200).ifBlank { "rapport" },
+                "mimeType" to report.mimeType.take(120).ifBlank { "application/octet-stream" },
+                "localFileName" to report.fileName.take(160).ifBlank { "$docId.bin" },
+                "byteSize" to report.byteSize.coerceIn(0L, 2_000_000L),
+                "deleted" to false,
+                "originDevice" to "SYNDIC",
+                "localCreatedAt" to report.createdAt,
+                "localUpdatedAt" to System.currentTimeMillis()
+            )
+            if (includeContent) {
+                payload["contentBase64"] = base64!!
+            }
+            upsertPreservingCreatedAt(ref, payload, currentPath)
+            Result.success(includeContent)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

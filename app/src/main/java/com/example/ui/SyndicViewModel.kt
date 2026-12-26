@@ -38,9 +38,11 @@ import com.example.data.repository.SyndicRepository
 import com.example.sync.PeerDevice
 import com.example.sync.SyncCoordinator
 import com.example.sync.SyncUiState
+import com.example.util.AccountingReportExporter
 import com.example.util.AdminPinHelper
 import com.example.util.AttachmentStorage
 import com.example.util.Formatters
+import com.example.util.GeneratedReport
 import com.example.util.MonthUtils
 import com.example.util.NotificationHelper
 import com.google.firebase.Firebase
@@ -724,8 +726,12 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         receiptRef: String,
         newAttachmentUris: List<Uri> = emptyList()
     ) {
+        val role = uiState.value.settings.userRole
+        if (role != UserRole.SYNDIC) {
+            _toastMessage.tryEmit("Action réservée à l'administrateur (Syndic).")
+            return
+        }
         viewModelScope.launch {
-            val role = uiState.value.settings.userRole
             val saved = repository.saveLedgerEntry(existing, type, category, title, description, amount, method, receiptRef, role)
             var attachedCount = 0
             for (uri in newAttachmentUris) {
@@ -755,11 +761,50 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteLedgerEntry(entry: LedgerEntryEntity) {
+        val role = uiState.value.settings.userRole
+        if (role != UserRole.SYNDIC) {
+            _toastMessage.tryEmit("Action réservée à l'administrateur (Syndic).")
+            return
+        }
         viewModelScope.launch {
-            repository.deleteLedgerEntry(entry, uiState.value.settings.userRole)
+            repository.deleteLedgerEntry(entry, role)
             syncCoordinator.notifyLocalChange()
             maybeAutoCloudBackup()
             _toastMessage.tryEmit("Écriture supprimée.")
+        }
+    }
+
+    fun uploadAccountingReportToCloud(
+        report: GeneratedReport,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        if (uiState.value.settings.userRole != UserRole.SYNDIC) {
+            val msg = "Action réservée à l'administrateur (Syndic)."
+            _toastMessage.tryEmit(msg)
+            onResult(false, msg)
+            return
+        }
+        if (runCatching { Firebase.auth.currentUser }.getOrNull() == null) {
+            val msg = "Connectez-vous avec Google pour enregistrer le rapport en ligne."
+            _toastMessage.tryEmit(msg)
+            onResult(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            cloudBackupRepo.uploadReportToCloud(report).onSuccess { storedFull ->
+                AccountingReportExporter.markUploadedOnline(getApplication(), report.fileName)
+                val msg = if (storedFull) {
+                    "Rapport enregistré en ligne sur votre compte Google."
+                } else {
+                    "Métadonnées du rapport enregistrées en ligne (fichier > 512 Ko conservé localement)."
+                }
+                _toastMessage.tryEmit(msg)
+                onResult(true, msg)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Échec de l'enregistrement en ligne du rapport."
+                _toastMessage.tryEmit(msg)
+                onResult(false, msg)
+            }
         }
     }
 

@@ -3,4 +3,7 @@
     <cache-path
         name="camera_captures"
         path="camera/" />
+    <files-path
+        name="accounting_reports"
+        path="reports/" />
 </paths>

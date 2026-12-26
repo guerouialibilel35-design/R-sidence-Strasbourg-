@@ -67,6 +67,7 @@ import com.example.data.model.SyncTransport
 import com.example.data.model.UserRole
 import com.example.data.repository.ExtraParticipantSummary
 import com.example.data.repository.ResidentMonthSummary
+import com.example.ui.components.AccountingExportDialog
 import com.example.ui.components.AddEditLedgerDialog
 import com.example.ui.components.AddEditResidentDialog
 import com.example.ui.components.AddExtraAssessmentDialog
@@ -140,6 +141,7 @@ fun SyndicApp(viewModel: SyndicViewModel) {
     var previewAttachment by remember { mutableStateOf<AttachmentEntity?>(null) }
     var pendingRoleChange by remember { mutableStateOf<UserRole?>(null) }
     var showAdminPinSetup by remember { mutableStateOf(false) }
+    var showAccountingExport by remember { mutableStateOf(false) }
 
     fun requestRoleChange(targetRole: UserRole) {
         if (targetRole == state.settings.userRole) return
@@ -279,7 +281,13 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                 onOpenAccounting = { navigateTab(Routes.ACCOUNTING) },
                                 onOpenSync = { navigateTab(Routes.SYNC) },
                                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
-                                onQuickAddExpense = { showLedgerDialog = LedgerType.DEPENSE to null },
+                                onQuickAddExpense = {
+                                    if (state.settings.userRole == UserRole.SYNDIC) {
+                                        showLedgerDialog = LedgerType.DEPENSE to null
+                                    } else {
+                                        viewModel.showToast("Action réservée à l'administrateur (Syndic).")
+                                    }
+                                },
                                 onQuickRecordPayment = {
                                     val firstUnpaid = state.arrearsSummaries.firstOrNull() ?: state.residentSummaries.firstOrNull()
                                     if (firstUnpaid != null) {
@@ -349,7 +357,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                 onFilterChange = viewModel::setAccountingFilter,
                                 onAddEntry = { type -> showLedgerDialog = type to null },
                                 onEditEntry = { entry -> showLedgerDialog = LedgerType.fromName(entry.type) to entry },
-                                onDeleteEntry = { deletingLedger = it }
+                                onDeleteEntry = { deletingLedger = it },
+                                onOpenExport = { showAccountingExport = true }
                             )
                         }
 
@@ -612,6 +621,15 @@ fun SyndicApp(viewModel: SyndicViewModel) {
             onChangePin = viewModel::changeAdminPin,
             onRemovePin = viewModel::removeAdminPin,
             onDismiss = { showAdminPinSetup = false }
+        )
+    }
+
+    if (showAccountingExport && state.settings.userRole == UserRole.SYNDIC) {
+        AccountingExportDialog(
+            state = state,
+            onUploadOnline = viewModel::uploadAccountingReportToCloud,
+            onShowMessage = viewModel::showToast,
+            onDismiss = { showAccountingExport = false }
         )
     }
 

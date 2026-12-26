@@ -38,6 +38,7 @@ import com.example.data.repository.SyndicRepository
 import com.example.sync.PeerDevice
 import com.example.sync.SyncCoordinator
 import com.example.sync.SyncUiState
+import com.example.util.AdminPinHelper
 import com.example.util.AttachmentStorage
 import com.example.util.Formatters
 import com.example.util.MonthUtils
@@ -811,6 +812,43 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             preferences.setUserRole(role)
             _toastMessage.tryEmit("Rôle actif : ${role.labelFr}")
         }
+    }
+
+    fun verifyAdminPin(pin: String): Boolean {
+        val settings = uiState.value.settings
+        if (!settings.isRoleLockEnabled) return true
+        return AdminPinHelper.verifyPin(pin, settings.adminPinSalt, settings.adminPinHash)
+    }
+
+    fun setAdminPin(newPin: String): String? {
+        if (!AdminPinHelper.isValidPinFormat(newPin)) {
+            return "Choisissez un code de 4 à 8 chiffres."
+        }
+        val salt = AdminPinHelper.generateSaltHex()
+        val hash = AdminPinHelper.hashPin(newPin, salt)
+        viewModelScope.launch {
+            preferences.setAdminPin(hash, salt)
+            _toastMessage.tryEmit("Code admin activé. Synchronisez avec le gardien pour verrouiller son téléphone.")
+        }
+        return null
+    }
+
+    fun changeAdminPin(currentPin: String, newPin: String): String? {
+        if (!verifyAdminPin(currentPin)) {
+            return "Code admin actuel incorrect."
+        }
+        return setAdminPin(newPin)
+    }
+
+    fun removeAdminPin(currentPin: String): String? {
+        if (!verifyAdminPin(currentPin)) {
+            return "Code admin actuel incorrect."
+        }
+        viewModelScope.launch {
+            preferences.clearAdminPin()
+            _toastMessage.tryEmit("Protection par code admin désactivée.")
+        }
+        return null
     }
     fun selectSyncTransport(transport: SyncTransport) = syncCoordinator.selectTransport(transport)
     fun refreshBluetoothPeers() = syncCoordinator.refreshBluetoothPaired()

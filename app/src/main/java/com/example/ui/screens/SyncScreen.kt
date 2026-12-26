@@ -25,9 +25,12 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PhonelinkSetup
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Wifi
@@ -77,6 +80,7 @@ fun SyncScreen(
     state: SyndicUiState,
     onSelectTransport: (SyncTransport) -> Unit,
     onSetRole: (UserRole) -> Unit,
+    onOpenAdminPinSetup: () -> Unit,
     onToggleAutoSync: (Boolean) -> Unit,
     onStartScan: (SyncTransport) -> Unit,
     onToggleListening: () -> Unit,
@@ -239,11 +243,51 @@ fun SyncScreen(
         item {
             SyndicCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = "Rôle de ce smartphone",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Rôle de ce smartphone",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = if (state.settings.isRoleLockEnabled) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (state.settings.isRoleLockEnabled) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(13.dp),
+                                    tint = if (state.settings.isRoleLockEnabled) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                                Text(
+                                    text = if (state.settings.isRoleLockEnabled) "Protégé" else "Libre",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (state.settings.isRoleLockEnabled) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         UserRole.entries.forEach { role ->
                             FilterChip(
@@ -260,6 +304,26 @@ fun SyncScreen(
                                 modifier = Modifier.testTag("role_chip_${role.name.lowercase()}")
                             )
                         }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAdminPinSetup,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sync_admin_pin_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            if (state.settings.isRoleLockEnabled) {
+                                "Gérer le code admin du rôle"
+                            } else {
+                                "Protéger le rôle par code admin"
+                            }
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),

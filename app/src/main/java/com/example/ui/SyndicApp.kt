@@ -64,11 +64,14 @@ import com.example.data.model.LedgerType
 import com.example.data.model.PaymentEntity
 import com.example.data.model.ResidentEntity
 import com.example.data.model.SyncTransport
+import com.example.data.model.UserRole
 import com.example.data.repository.ExtraParticipantSummary
 import com.example.data.repository.ResidentMonthSummary
 import com.example.ui.components.AddEditLedgerDialog
 import com.example.ui.components.AddEditResidentDialog
 import com.example.ui.components.AddExtraAssessmentDialog
+import com.example.ui.components.AdminPinSetupDialog
+import com.example.ui.components.AdminPinUnlockDialog
 import com.example.ui.components.AttachmentPreviewDialog
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.RecordExtraContributionDialog
@@ -134,6 +137,17 @@ fun SyndicApp(viewModel: SyndicViewModel) {
     var deletingPayment by remember { mutableStateOf<PaymentEntity?>(null) }
     var deletingLedger by remember { mutableStateOf<LedgerEntryEntity?>(null) }
     var previewAttachment by remember { mutableStateOf<AttachmentEntity?>(null) }
+    var pendingRoleChange by remember { mutableStateOf<UserRole?>(null) }
+    var showAdminPinSetup by remember { mutableStateOf(false) }
+
+    fun requestRoleChange(targetRole: UserRole) {
+        if (targetRole == state.settings.userRole) return
+        if (state.settings.isRoleLockEnabled) {
+            pendingRoleChange = targetRole
+        } else {
+            viewModel.setUserRole(targetRole)
+        }
+    }
 
     // Permissions runtime
     var pendingSyncAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -278,7 +292,7 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                         showAddEditResident = true
                                     }
                                 },
-                                onToggleRole = { viewModel.setUserRole(it) }
+                                onToggleRole = ::requestRoleChange
                             )
                         }
 
@@ -340,7 +354,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                         withSyncPermissions(transport) { viewModel.refreshBluetoothPeers() }
                                     }
                                 },
-                                onSetRole = viewModel::setUserRole,
+                                onSetRole = ::requestRoleChange,
+                                onOpenAdminPinSetup = { showAdminPinSetup = true },
                                 onToggleAutoSync = viewModel::setAutoSyncEnabled,
                                 onStartScan = { transport ->
                                     withSyncPermissions(transport) { viewModel.startPeerDiscovery(transport) }
@@ -392,7 +407,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                 onCloudAuthError = viewModel::showToast,
                                 onBackupCloudNow = viewModel::backupToCloudNow,
                                 onRestoreCloudNow = viewModel::restoreFromCloudNow,
-                                onToggleAutoCloudBackup = viewModel::setAutoCloudBackupEnabled
+                                onToggleAutoCloudBackup = viewModel::setAutoCloudBackupEnabled,
+                                onOpenAdminPinSetup = { showAdminPinSetup = true }
                             )
                         }
 
@@ -553,6 +569,28 @@ fun SyndicApp(viewModel: SyndicViewModel) {
             attachment = att,
             onDismiss = { previewAttachment = null },
             onDelete = { viewModel.deleteAttachment(att) }
+        )
+    }
+
+    pendingRoleChange?.let { targetRole ->
+        AdminPinUnlockDialog(
+            targetRole = targetRole,
+            onVerifyPin = viewModel::verifyAdminPin,
+            onUnlocked = {
+                viewModel.setUserRole(targetRole)
+                pendingRoleChange = null
+            },
+            onDismiss = { pendingRoleChange = null }
+        )
+    }
+
+    if (showAdminPinSetup) {
+        AdminPinSetupDialog(
+            isAlreadyEnabled = state.settings.isRoleLockEnabled,
+            onSetPin = viewModel::setAdminPin,
+            onChangePin = viewModel::changeAdminPin,
+            onRemovePin = viewModel::removeAdminPin,
+            onDismiss = { showAdminPinSetup = false }
         )
     }
 

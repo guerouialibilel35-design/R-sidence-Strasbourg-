@@ -32,8 +32,14 @@ data class AppSettings(
     val reminderDayOfMonth: Int = 5,
     val lastSyncTimestamp: Long = 0L,
     val lastCloudBackupTimestamp: Long = 0L,
-    val hasSeededOnce: Boolean = false
-)
+    val hasSeededOnce: Boolean = false,
+    val adminPinHash: String = "",
+    val adminPinSalt: String = "",
+    val adminPinUpdatedAt: Long = 0L
+) {
+    val isRoleLockEnabled: Boolean
+        get() = adminPinHash.isNotBlank() && adminPinSalt.isNotBlank()
+}
 
 class AppPreferences(private val context: Context) {
 
@@ -52,6 +58,9 @@ class AppPreferences(private val context: Context) {
         val LAST_SYNC_TS = longPreferencesKey("last_sync_ts")
         val LAST_CLOUD_BACKUP_TS = longPreferencesKey("last_cloud_backup_ts")
         val HAS_SEEDED_ONCE = booleanPreferencesKey("has_seeded_once")
+        val ADMIN_PIN_HASH = stringPreferencesKey("admin_pin_hash")
+        val ADMIN_PIN_SALT = stringPreferencesKey("admin_pin_salt")
+        val ADMIN_PIN_UPDATED_AT = longPreferencesKey("admin_pin_updated_at")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -69,7 +78,10 @@ class AppPreferences(private val context: Context) {
             reminderDayOfMonth = prefs[Keys.REMINDER_DAY] ?: 5,
             lastSyncTimestamp = prefs[Keys.LAST_SYNC_TS] ?: 0L,
             lastCloudBackupTimestamp = prefs[Keys.LAST_CLOUD_BACKUP_TS] ?: 0L,
-            hasSeededOnce = prefs[Keys.HAS_SEEDED_ONCE] ?: false
+            hasSeededOnce = prefs[Keys.HAS_SEEDED_ONCE] ?: false,
+            adminPinHash = prefs[Keys.ADMIN_PIN_HASH] ?: "",
+            adminPinSalt = prefs[Keys.ADMIN_PIN_SALT] ?: "",
+            adminPinUpdatedAt = prefs[Keys.ADMIN_PIN_UPDATED_AT] ?: 0L
         )
     }
 
@@ -119,5 +131,21 @@ class AppPreferences(private val context: Context) {
 
     suspend fun markSeededOnce() {
         context.dataStore.edit { it[Keys.HAS_SEEDED_ONCE] = true }
+    }
+
+    suspend fun setAdminPin(hash: String, salt: String, updatedAt: Long = System.currentTimeMillis()) {
+        context.dataStore.edit {
+            it[Keys.ADMIN_PIN_HASH] = hash
+            it[Keys.ADMIN_PIN_SALT] = salt
+            it[Keys.ADMIN_PIN_UPDATED_AT] = updatedAt
+        }
+    }
+
+    suspend fun clearAdminPin(updatedAt: Long = System.currentTimeMillis()) {
+        context.dataStore.edit {
+            it[Keys.ADMIN_PIN_HASH] = ""
+            it[Keys.ADMIN_PIN_SALT] = ""
+            it[Keys.ADMIN_PIN_UPDATED_AT] = updatedAt
+        }
     }
 }

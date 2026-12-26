@@ -154,7 +154,10 @@ data class SyncPacket(
     val extraContributions: List<SyncExtraContributionDto> = emptyList(),
     val attachments: List<SyncAttachmentDto> = emptyList(),
     val attachmentPayload: SyncAttachmentDto? = null,
-    val ackCount: Int = 0
+    val ackCount: Int = 0,
+    val adminPinHash: String? = null,
+    val adminPinSalt: String? = null,
+    val adminPinUpdatedAt: Long = 0L
 ) {
     fun toSnapshot(): SyncDeltaSnapshot = SyncDeltaSnapshot(
         residents = residents.map {
@@ -220,12 +223,18 @@ data class SyncPacket(
             type: String,
             senderName: String,
             senderRole: String,
-            snapshot: SyncDeltaSnapshot
+            snapshot: SyncDeltaSnapshot,
+            adminPinHash: String? = null,
+            adminPinSalt: String? = null,
+            adminPinUpdatedAt: Long = 0L
         ): SyncPacket = SyncPacket(
             packetType = type,
             senderName = senderName,
             senderRole = senderRole,
             timestamp = System.currentTimeMillis(),
+            adminPinHash = adminPinHash,
+            adminPinSalt = adminPinSalt,
+            adminPinUpdatedAt = adminPinUpdatedAt,
             residents = snapshot.residents.map {
                 SyncResidentDto(
                     syncId = it.syncId, apartmentNumber = it.apartmentNumber,

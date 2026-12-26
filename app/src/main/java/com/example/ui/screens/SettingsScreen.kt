@@ -17,9 +17,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -69,7 +71,8 @@ fun SettingsScreen(
     onCloudAuthError: (String) -> Unit,
     onBackupCloudNow: () -> Unit,
     onRestoreCloudNow: () -> Unit,
-    onToggleAutoCloudBackup: (Boolean) -> Unit
+    onToggleAutoCloudBackup: (Boolean) -> Unit,
+    onOpenAdminPinSetup: () -> Unit
 ) {
     val s = state.settings
     var name by remember(s.residenceName) { mutableStateOf(s.residenceName) }
@@ -186,6 +189,56 @@ fun SettingsScreen(
                             Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Enregistrer les paramètres")
+                        }
+                    }
+                }
+            }
+
+            item {
+                SyndicCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (s.isRoleLockEnabled) Icons.Rounded.Lock else Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Code admin (protection du rôle)",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                        Text(
+                            text = if (s.isRoleLockEnabled) {
+                                "Activé · Le gardien ne peut pas changer le rôle du smartphone sans ce code. Il se synchronise automatiquement depuis un téléphone Syndic vers le gardien."
+                            } else {
+                                "Désactivé · Définissez un code secret (4 à 8 chiffres) pour empêcher le gardien de basculer son téléphone en mode Syndic."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onOpenAdminPinSetup,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_admin_pin_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                if (s.isRoleLockEnabled) {
+                                    "Modifier ou désactiver le code admin"
+                                } else {
+                                    "Définir un code admin"
+                                }
+                            )
                         }
                     }
                 }

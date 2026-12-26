@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.data.local.AppPreferences
 import com.example.data.local.AppSettings
 import com.example.data.model.SyncTransport
+import com.example.data.model.UserRole
 import com.example.data.repository.SyndicRepository
 import com.example.util.AttachmentStorage
 import com.example.util.NotificationHelper
@@ -227,11 +228,15 @@ class SyncCoordinator(
             return
         }
 
+        val isAdminSender = settings.userRole == UserRole.SYNDIC && settings.adminPinUpdatedAt > 0L
         val packet = SyncPacket.fromSnapshot(
             type = if (fullSync) "SYNC_FULL" else "SYNC_DELTA",
             senderName = settings.deviceLabel,
             senderRole = settings.userRole.name,
-            snapshot = snapshot
+            snapshot = snapshot,
+            adminPinHash = if (isAdminSender) settings.adminPinHash else null,
+            adminPinSalt = if (isAdminSender) settings.adminPinSalt else null,
+            adminPinUpdatedAt = if (isAdminSender) settings.adminPinUpdatedAt else 0L
         )
         val ok = when (transport) {
             SyncTransport.BLUETOOTH -> bluetoothManager.sendPacket(packet)
@@ -311,6 +316,18 @@ class SyncCoordinator(
                 }
                 else -> {
                     val result = repository.mergeIncomingSnapshot(packet.toSnapshot())
+                    // Propager le code admin (hash + sel) uniquement depuis un téléphone Syndic
+                    if (packet.senderRole == UserRole.SYNDIC.name &&
+                        packet.adminPinUpdatedAt > settings.adminPinUpdatedAt
+                    ) {
+                        val h = packet.adminPinHash.orEmpty()
+                        val s = packet.adminPinSalt.orEmpty()
+                        if (h.isNotBlank() && s.isNotBlank()) {
+                            preferences.setAdminPin(h, s, packet.adminPinUpdatedAt)
+                        } else {
+                            preferences.clearAdminPin(packet.adminPinUpdatedAt)
+                        }
+                    }
                     val now = System.currentTimeMillis()
                     preferences.setLastSyncTimestamp(now)
                     repository.logSyncEvent(

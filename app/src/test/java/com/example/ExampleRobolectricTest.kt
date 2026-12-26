@@ -24,4 +24,14 @@ class ExampleRobolectricTest {
     val vm = com.example.ui.SyndicViewModel(app)
     assertTrue("Expected ViewModel uiState non-null", vm.uiState.value.selectedMonthKey.isNotBlank())
   }
+  @Test
+  fun `admin pin hashing verifies correct pin and rejects wrong pin`() {
+    val salt = com.example.util.AdminPinHelper.generateSaltHex()
+    val hash = com.example.util.AdminPinHelper.hashPin("2468", salt)
+    assertTrue(com.example.util.AdminPinHelper.isValidPinFormat("2468"))
+    assertTrue(!com.example.util.AdminPinHelper.isValidPinFormat("12"))
+    assertTrue(!com.example.util.AdminPinHelper.isValidPinFormat("12ab"))
+    assertTrue(com.example.util.AdminPinHelper.verifyPin("2468", salt, hash))
+    assertTrue(!com.example.util.AdminPinHelper.verifyPin("1357", salt, hash))
+  }
 }

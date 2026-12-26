@@ -394,22 +394,28 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                         }
 
                         composable(Routes.SETTINGS) {
-                            SettingsScreen(
-                                state = state,
-                                onBack = { navController.popBackStack() },
-                                onSaveResidence = viewModel::updateResidenceSettings,
-                                onUpdateReminders = viewModel::setRemindersConfig,
-                                onTestNotification = { withNotifPermission { viewModel.sendGlobalArrearsNotification(context) } },
-                                onResetSampleData = viewModel::resetToSampleData,
-                                onClearAllData = viewModel::clearAllResidenceData,
-                                onCloudSignedIn = viewModel::onCloudUserSignedIn,
-                                onCloudSignedOut = viewModel::onCloudSignedOut,
-                                onCloudAuthError = viewModel::showToast,
-                                onBackupCloudNow = viewModel::backupToCloudNow,
-                                onRestoreCloudNow = viewModel::restoreFromCloudNow,
-                                onToggleAutoCloudBackup = viewModel::setAutoCloudBackupEnabled,
-                                onOpenAdminPinSetup = { showAdminPinSetup = true }
-                            )
+                            if (state.settings.userRole != UserRole.SYNDIC) {
+                                LaunchedEffect(state.settings.userRole) {
+                                    navController.popBackStack()
+                                }
+                            } else {
+                                SettingsScreen(
+                                    state = state,
+                                    onBack = { navController.popBackStack() },
+                                    onSaveResidence = viewModel::updateResidenceSettings,
+                                    onUpdateReminders = viewModel::setRemindersConfig,
+                                    onTestNotification = { withNotifPermission { viewModel.sendGlobalArrearsNotification(context) } },
+                                    onResetSampleData = viewModel::resetToSampleData,
+                                    onClearAllData = viewModel::clearAllResidenceData,
+                                    onCloudSignedIn = viewModel::onCloudUserSignedIn,
+                                    onCloudSignedOut = viewModel::onCloudSignedOut,
+                                    onCloudAuthError = viewModel::showToast,
+                                    onBackupCloudNow = viewModel::backupToCloudNow,
+                                    onRestoreCloudNow = viewModel::restoreFromCloudNow,
+                                    onToggleAutoCloudBackup = viewModel::setAutoCloudBackupEnabled,
+                                    onOpenAdminPinSetup = { showAdminPinSetup = true }
+                                )
+                            }
                         }
 
                         composable(

@@ -32,6 +32,7 @@ data class AppSettings(
     val reminderDayOfMonth: Int = 5,
     val lastSyncTimestamp: Long = 0L,
     val lastCloudBackupTimestamp: Long = 0L,
+    val lastCloudSyncSummary: String = "",
     val hasSeededOnce: Boolean = false,
     val adminPinHash: String = "",
     val adminPinSalt: String = "",
@@ -57,6 +58,7 @@ class AppPreferences(private val context: Context) {
         val REMINDER_DAY = intPreferencesKey("reminder_day")
         val LAST_SYNC_TS = longPreferencesKey("last_sync_ts")
         val LAST_CLOUD_BACKUP_TS = longPreferencesKey("last_cloud_backup_ts")
+        val LAST_CLOUD_SYNC_SUMMARY = stringPreferencesKey("last_cloud_sync_summary")
         val HAS_SEEDED_ONCE = booleanPreferencesKey("has_seeded_once")
         val ADMIN_PIN_HASH = stringPreferencesKey("admin_pin_hash")
         val ADMIN_PIN_SALT = stringPreferencesKey("admin_pin_salt")
@@ -78,6 +80,7 @@ class AppPreferences(private val context: Context) {
             reminderDayOfMonth = prefs[Keys.REMINDER_DAY] ?: 5,
             lastSyncTimestamp = prefs[Keys.LAST_SYNC_TS] ?: 0L,
             lastCloudBackupTimestamp = prefs[Keys.LAST_CLOUD_BACKUP_TS] ?: 0L,
+            lastCloudSyncSummary = prefs[Keys.LAST_CLOUD_SYNC_SUMMARY] ?: "",
             hasSeededOnce = prefs[Keys.HAS_SEEDED_ONCE] ?: false,
             adminPinHash = prefs[Keys.ADMIN_PIN_HASH] ?: "",
             adminPinSalt = prefs[Keys.ADMIN_PIN_SALT] ?: "",
@@ -127,6 +130,13 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setLastCloudBackupTimestamp(ts: Long) {
         context.dataStore.edit { it[Keys.LAST_CLOUD_BACKUP_TS] = ts }
+    }
+
+    suspend fun setLastCloudBackupStatus(ts: Long, summary: String) {
+        context.dataStore.edit {
+            it[Keys.LAST_CLOUD_BACKUP_TS] = ts
+            it[Keys.LAST_CLOUD_SYNC_SUMMARY] = summary
+        }
     }
 
     suspend fun markSeededOnce() {

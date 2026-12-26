@@ -180,11 +180,13 @@ fun DashboardScreen(
                                     }
                                 }
                             }
-                            IconButton(
-                                onClick = onOpenSettings,
-                                modifier = Modifier.testTag("dashboard_settings_button")
-                            ) {
-                                Icon(Icons.Rounded.Settings, contentDescription = "Paramètres", tint = Color.White)
+                            if (state.settings.userRole == UserRole.SYNDIC) {
+                                IconButton(
+                                    onClick = onOpenSettings,
+                                    modifier = Modifier.testTag("dashboard_settings_button")
+                                ) {
+                                    Icon(Icons.Rounded.Settings, contentDescription = "Paramètres", tint = Color.White)
+                                }
                             }
                         }
                     }

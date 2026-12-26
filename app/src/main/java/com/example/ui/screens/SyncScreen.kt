@@ -98,6 +98,7 @@ fun SyncScreen(
 ) {
     val semantic = LocalSyndicColors.current
     val syncState = state.syncState
+    val isAdmin = state.settings.userRole == UserRole.SYNDIC
     val isConnected = syncState.phase == ConnectionPhase.CONNECTED
     val previewBanner = if (LocalInspectionMode.current) painterResource(R.drawable.img_sync_banner) else null
     val peers = if (syncState.activeTransport == SyncTransport.BLUETOOTH) {
@@ -131,11 +132,13 @@ fun SyncScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.testTag("sync_settings_button")
-                ) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "Paramètres")
+                if (isAdmin) {
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.testTag("sync_settings_button")
+                    ) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "Paramètres")
+                    }
                 }
             }
         }
@@ -305,25 +308,27 @@ fun SyncScreen(
                             )
                         }
                     }
-                    OutlinedButton(
-                        onClick = onOpenAdminPinSetup,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("sync_admin_pin_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shield,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            if (state.settings.isRoleLockEnabled) {
-                                "Gérer le code admin du rôle"
-                            } else {
-                                "Protéger le rôle par code admin"
-                            }
-                        )
+                    if (isAdmin) {
+                        OutlinedButton(
+                            onClick = onOpenAdminPinSetup,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("sync_admin_pin_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                if (state.settings.isRoleLockEnabled) {
+                                    "Gérer le code admin du rôle"
+                                } else {
+                                    "Protéger le rôle par code admin"
+                                }
+                            )
+                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -359,17 +364,19 @@ fun SyncScreen(
             }
         }
 
-        // Sauvegarde en ligne avec compte Google (Firestore)
-        item {
-            GoogleCloudBackupCard(
-                state = state,
-                onSignedIn = onCloudSignedIn,
-                onSignedOut = onCloudSignedOut,
-                onAuthError = onCloudAuthError,
-                onBackupNow = onBackupCloudNow,
-                onRestoreNow = onRestoreCloudNow,
-                onToggleAutoBackup = onToggleAutoCloudBackup
-            )
+        // Sauvegarde & synchro Google (visible uniquement pour l'admin Syndic)
+        if (isAdmin) {
+            item {
+                GoogleCloudBackupCard(
+                    state = state,
+                    onSignedIn = onCloudSignedIn,
+                    onSignedOut = onCloudSignedOut,
+                    onAuthError = onCloudAuthError,
+                    onBackupNow = onBackupCloudNow,
+                    onRestoreNow = onRestoreCloudNow,
+                    onToggleAutoBackup = onToggleAutoCloudBackup
+                )
+            }
         }
 
         // Sélecteur Bluetooth / Wi-Fi Direct

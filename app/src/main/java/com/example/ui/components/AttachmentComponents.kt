@@ -427,74 +427,87 @@ fun GoogleCloudBackupCard(
                     }
                 }
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                // Mode synchro : à la demande côté admin, discrète et auto côté gardien
+                val hasPending = state.pendingCloudChangesCount > 0
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (hasPending) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        semantic.paidContainer
+                    },
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Sauvegarde en ligne automatique",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-                        )
-                        Text(
-                            text = "Enregistre chaque modification sur Firestore",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = state.settings.autoCloudBackupEnabled,
-                        onCheckedChange = onToggleAutoBackup,
-                        modifier = Modifier.testTag("auto_cloud_backup_switch")
-                    )
-                }
-
-                if (state.settings.lastCloudBackupTimestamp > 0L) {
-                    Text(
-                        text = "Dernière sauvegarde : ${Formatters.dateTime(state.settings.lastCloudBackupTimestamp)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                state.cloudStatusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onBackupNow,
-                        enabled = !state.isCloudBusy,
-                        modifier = Modifier.weight(1f).testTag("cloud_backup_now_button")
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        if (state.isCloudBusy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
+                        Text(
+                            text = when {
+                                state.settings.lastCloudBackupTimestamp <= 0L ->
+                                    "Aucune synchronisation Google effectuée"
+                                hasPending ->
+                                    "${state.pendingCloudChangesCount} changement(s) en attente de synchronisation Google"
+                                else ->
+                                    "À jour avec Google"
+                            },
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = if (hasPending) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                semantic.paid
+                            }
+                        )
+                        if (state.settings.lastCloudBackupTimestamp > 0L) {
+                            Text(
+                                text = "Dernière synchro Google : ${Formatters.dateTime(state.settings.lastCloudBackupTimestamp)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        } else {
-                            Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Sauvegarder")
+                        val statusText = state.lastCloudDiffSummary ?: state.cloudStatusMessage
+                        statusText?.takeIf { it.isNotBlank() }?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
-                    OutlinedButton(
-                        onClick = onRestoreNow,
-                        enabled = !state.isCloudBusy,
-                        modifier = Modifier.weight(1f).testTag("cloud_restore_now_button")
-                    ) {
-                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Restaurer")
+                }
+
+                Text(
+                    text = "À la demande pour l'admin. Le téléphone du gardien synchronise automatiquement et discrètement en arrière-plan.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Button(
+                    onClick = onBackupNow,
+                    enabled = !state.isCloudBusy,
+                    modifier = Modifier.fillMaxWidth().testTag("cloud_backup_now_button")
+                ) {
+                    if (state.isCloudBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Synchroniser avec Google", maxLines = 1)
+                }
+
+                OutlinedButton(
+                    onClick = onRestoreNow,
+                    enabled = !state.isCloudBusy,
+                    modifier = Modifier.fillMaxWidth().testTag("cloud_restore_now_button")
+                ) {
+                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Récupérer depuis Google", maxLines = 1)
                 }
 
                 OutlinedButton(

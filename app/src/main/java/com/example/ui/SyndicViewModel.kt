@@ -93,6 +93,8 @@ data class SyndicUiState(
     val isCloudSignedIn: Boolean = false,
     val isCloudBusy: Boolean = false,
     val cloudStatusMessage: String? = null,
+    val pendingCloudChangesCount: Int = 0,
+    val lastCloudDiffSummary: String? = null,
     // KPI du tableau de bord
     val netBalance: Double = 0.0,
     val totalIncomeAllTime: Double = 0.0,
@@ -417,6 +419,16 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             isCloudSignedIn = cloud.isSignedIn,
             isCloudBusy = cloud.isBusy,
             cloudStatusMessage = cloud.statusMessage,
+            pendingCloudChangesCount = run {
+                val lastTs = base.settings.lastCloudBackupTimestamp
+                base.residents.count { it.updatedAt > lastTs } +
+                    base.payments.count { it.updatedAt > lastTs } +
+                    base.ledger.count { it.updatedAt > lastTs } +
+                    extraAssessments.count { it.updatedAt > lastTs } +
+                    extraContributions.count { it.updatedAt > lastTs } +
+                    attachments.count { it.updatedAt > lastTs }
+            },
+            lastCloudDiffSummary = base.settings.lastCloudSyncSummary.takeIf { it.isNotBlank() },
             netBalance = totalIncomeAll - totalExpenseAll,
             totalIncomeAllTime = totalIncomeAll,
             totalExpenseAllTime = totalExpenseAll,
@@ -539,6 +551,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             repository.deleteResident(resident, uiState.value.settings.userRole)
             syncCoordinator.notifyLocalChange()
+            maybeAutoCloudBackup()
             _toastMessage.tryEmit("Voisin ${resident.fullName} supprimé.")
         }
     }
@@ -555,6 +568,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             val role = uiState.value.settings.userRole
             val payment = repository.recordPayment(resident, periodMonth, amountPaid, method, role, notes)
             syncCoordinator.notifyLocalChange()
+            maybeAutoCloudBackup()
             _toastMessage.tryEmit("Paiement enregistré · Reçu ${payment.receiptRef}")
         }
     }
@@ -563,6 +577,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             repository.deletePayment(payment, uiState.value.settings.userRole)
             syncCoordinator.notifyLocalChange()
+            maybeAutoCloudBackup()
             _toastMessage.tryEmit("Paiement annulé.")
         }
     }
@@ -586,6 +601,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
                 totalTargetAmount, perResidentAmount, targetScope, participantIdsCsv, role
             )
             syncCoordinator.notifyLocalChange()
+            maybeAutoCloudBackup()
             _toastMessage.tryEmit(
                 if (existing == null) "Collecte exceptionnelle créée !" else "Collecte mise à jour."
             )
@@ -596,6 +612,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             repository.toggleExtraUrgency(assessment, urgency, uiState.value.settings.userRole)
             syncCoordinator.notifyLocalChange()
+            maybeAutoCloudBackup()
             _toastMessage.tryEmit("Statut : ${urgency.labelFr}")
         }
     }
@@ -604,6 +621,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             repository.deleteExtraAssessment(assessment, uiState.value.settings.userRole)
             syncCoordinator.notifyLocalChange()
+            maybeAutoCloudBackup()
             _toastMessage.tryEmit("Collecte supprimée.")
         }
     }
@@ -620,6 +638,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
                 assessment, resident, amountPaid, method, uiState.value.settings.userRole, notes
             )
             syncCoordinator.notifyLocalChange()
+            maybeAutoCloudBackup()
             _toastMessage.tryEmit("Participation enregistrée · ${contrib.receiptRef}")
         }
     }
@@ -628,6 +647,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             repository.deleteExtraContribution(contrib, uiState.value.settings.userRole)
             syncCoordinator.notifyLocalChange()
+            maybeAutoCloudBackup()
             _toastMessage.tryEmit("Participation annulée.")
         }
     }
@@ -738,6 +758,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             repository.deleteLedgerEntry(entry, uiState.value.settings.userRole)
             syncCoordinator.notifyLocalChange()
+            maybeAutoCloudBackup()
             _toastMessage.tryEmit("Écriture supprimée.")
         }
     }
@@ -905,20 +926,48 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun maybeAutoCloudBackup() {
         viewModelScope.launch {
-            val user = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return@launch
             val settings = preferences.settingsFlow.first()
+            // Synchro Google auto discrète uniquement pour le profil Gardien.
+            // Le profil Admin (Syndic) synchronise à la demande via le bouton dédié.
+            if (settings.userRole != UserRole.GARDIEN) return@launch
             if (!settings.autoCloudBackupEnabled || _cloudState.value.isBusy) return@launch
+            runCatching { Firebase.auth.currentUser }.getOrNull() ?: return@launch
             val snapshot = repository.getSnapshotForSync(fullSync = true)
             cloudBackupRepo.uploadFullBackup(snapshot, settings).onSuccess { stats ->
                 preferences.setLastCloudBackupTimestamp(stats.backupTimestamp)
-                _cloudState.value = _cloudState.value.copy(
-                    isSignedIn = true,
-                    email = user.email,
-                    displayName = user.displayName,
-                    statusMessage = "Sauvegarde auto effectuée (${stats.recordsUploaded} fiches, ${stats.attachmentsUploaded} pièces)"
-                )
             }
         }
+    }
+
+    private fun buildCloudDiffSummary(
+        prevTs: Long,
+        snapshot: com.example.data.repository.SyncDeltaSnapshot,
+        stats: com.example.cloud.CloudBackupStats
+    ): String {
+        val extraNote = if (stats.skippedLargeAttachments > 0) {
+            " (${stats.skippedLargeAttachments} fichier(s) trop lourd(s) ignoré(s))"
+        } else ""
+        if (prevTs <= 0L) {
+            return "Première synchronisation : ${stats.recordsUploaded} fiche(s), ${stats.attachmentsUploaded} pièce(s)$extraNote."
+        }
+        val newRes = snapshot.residents.count { it.updatedAt > prevTs }
+        val newPay = snapshot.payments.count { it.updatedAt > prevTs }
+        val newLed = snapshot.ledgerEntries.count { it.updatedAt > prevTs }
+        val newExt = snapshot.extraAssessments.count { it.updatedAt > prevTs } +
+            snapshot.extraContributions.count { it.updatedAt > prevTs }
+        val newAtt = snapshot.attachments.count { it.updatedAt > prevTs }
+        val total = newRes + newPay + newLed + newExt + newAtt
+        if (total == 0) {
+            return "Aucun nouveau changement depuis la dernière synchronisation (${Formatters.dateTime(prevTs)})."
+        }
+        val parts = buildList {
+            if (newRes > 0) add("+$newRes voisin(s)")
+            if (newPay > 0) add("+$newPay paiement(s)")
+            if (newLed > 0) add("+$newLed écriture(s)")
+            if (newExt > 0) add("+$newExt extra(s)")
+            if (newAtt > 0) add("+$newAtt photo(s)/pièce(s)")
+        }
+        return "$total nouveau(x) changement(s) envoyé(s) : ${parts.joinToString(", ")}$extraNote."
     }
 
     fun backupToCloudNow() {
@@ -927,20 +976,18 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
-            _cloudState.value = _cloudState.value.copy(isBusy = true, statusMessage = "Sauvegarde en ligne en cours…")
+            _cloudState.value = _cloudState.value.copy(isBusy = true, statusMessage = "Synchronisation Google en cours…")
             val settings = preferences.settingsFlow.first()
+            val prevTs = settings.lastCloudBackupTimestamp
             val snapshot = repository.getSnapshotForSync(fullSync = true)
             val result = cloudBackupRepo.uploadFullBackup(snapshot, settings)
             result.onSuccess { stats ->
-                preferences.setLastCloudBackupTimestamp(stats.backupTimestamp)
-                val extraNote = if (stats.skippedLargeAttachments > 0) {
-                    " · ${stats.skippedLargeAttachments} fichier(s) trop lourd(s) ignoré(s)"
-                } else ""
-                val msg = "Sauvegardé : ${stats.recordsUploaded} fiches, ${stats.attachmentsUploaded} pièce(s)$extraNote."
-                _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = msg)
-                _toastMessage.tryEmit(msg)
+                val summary = buildCloudDiffSummary(prevTs, snapshot, stats)
+                preferences.setLastCloudBackupStatus(stats.backupTimestamp, summary)
+                _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = summary)
+                _toastMessage.tryEmit(summary)
             }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Échec de la sauvegarde cloud."
+                val msg = err.localizedMessage ?: "Échec de la synchronisation Google."
                 _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = msg)
                 _toastMessage.tryEmit(msg)
             }
@@ -953,7 +1000,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
-            _cloudState.value = _cloudState.value.copy(isBusy = true, statusMessage = "Restauration depuis le cloud…")
+            _cloudState.value = _cloudState.value.copy(isBusy = true, statusMessage = "Récupération depuis Google…")
             val result = cloudBackupRepo.downloadFullBackup()
             result.onSuccess { payload ->
                 var filesRestored = 0
@@ -972,12 +1019,16 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
                         currency = payload.currencySymbol ?: curSettings.currencySymbol
                     )
                 }
-                preferences.setLastCloudBackupTimestamp(System.currentTimeMillis())
-                val msg = "Restauré : ${merged.totalApplied} mise(s) à jour, $filesRestored pièce(s)/photo(s)."
-                _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = msg)
-                _toastMessage.tryEmit(msg)
+                val summary = if (merged.totalApplied == 0 && filesRestored == 0) {
+                    "Déjà à jour · Aucune nouveauté reçue depuis Google."
+                } else {
+                    "Reçu depuis Google : +${merged.residentsApplied} voisin(s), +${merged.paymentsApplied} paiement(s), +${merged.ledgerApplied} écriture(s), +$filesRestored photo(s)/pièce(s)."
+                }
+                preferences.setLastCloudBackupStatus(System.currentTimeMillis(), summary)
+                _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = summary)
+                _toastMessage.tryEmit(summary)
             }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Échec de la restauration cloud."
+                val msg = err.localizedMessage ?: "Échec de la restauration Google."
                 _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = msg)
                 _toastMessage.tryEmit(msg)
             }

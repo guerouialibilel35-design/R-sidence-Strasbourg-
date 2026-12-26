@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddCard
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.ReceiptLong
@@ -82,6 +83,7 @@ import com.example.util.Formatters
 fun ExtraExpensesScreen(
     state: SyndicUiState,
     onAddAssessment: () -> Unit,
+    onEditAssessment: (ExtraAssessmentEntity) -> Unit,
     onRecordContribution: (ExtraAssessmentEntity, ExtraParticipantSummary) -> Unit,
     onSendSmsReminder: (ExtraAssessmentEntity, ExtraParticipantSummary) -> Unit,
     onRecordInvoice: (ExtraAssessmentEntity) -> Unit,
@@ -254,6 +256,7 @@ fun ExtraExpensesScreen(
                         onToggleExpand = {
                             expandedId = if (isExpanded) null else summary.assessment.syncId
                         },
+                        onEdit = { onEditAssessment(summary.assessment) },
                         onRecordContribution = { p -> onRecordContribution(summary.assessment, p) },
                         onSendSmsReminder = { p -> onSendSmsReminder(summary.assessment, p) },
                         onRecordInvoice = { onRecordInvoice(summary.assessment) },
@@ -289,6 +292,7 @@ private fun ExtraAssessmentCard(
     expanded: Boolean,
     invoiceAttachmentsCount: Int,
     onToggleExpand: () -> Unit,
+    onEdit: () -> Unit,
     onRecordContribution: (ExtraParticipantSummary) -> Unit,
     onSendSmsReminder: (ExtraParticipantSummary) -> Unit,
     onRecordInvoice: () -> Unit,
@@ -436,14 +440,16 @@ private fun ExtraAssessmentCard(
 
                     // Actions sur la collecte
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!a.expenseRecordedInLedger) {
                             OutlinedButton(
                                 onClick = onRecordInvoice,
-                                modifier = Modifier.weight(1f).testTag("extra_invoice_button_${a.syncId}"),
+                                modifier = Modifier.testTag("extra_invoice_button_${a.syncId}"),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -472,8 +478,11 @@ private fun ExtraAssessmentCard(
                             ) {
                                 Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Clôturer", style = MaterialTheme.typography.labelMedium)
+                                Text("Clôturer", maxLines = 1, style = MaterialTheme.typography.labelMedium)
                             }
+                        }
+                        IconButton(onClick = onEdit, modifier = Modifier.testTag("edit_extra_${a.syncId}")) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "Modifier cette collecte", tint = MaterialTheme.colorScheme.primary)
                         }
                         IconButton(onClick = onDelete, modifier = Modifier.testTag("delete_extra_${a.syncId}")) {
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = "Supprimer cette collecte", tint = MaterialTheme.colorScheme.error)

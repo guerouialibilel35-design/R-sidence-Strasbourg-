@@ -240,15 +240,73 @@ object AttachmentStorage {
     }
 
     /**
-     * Propose automatiquement le prochain numéro d'appartement disponible
-     * selon le bloc et l'étage sélectionnés (ex: Bloc A, Ét. 1 -> A-103).
+     * Incrémente le dernier groupe numérique d'un numéro d'appartement existant
+     * en conservant son préfixe, suffixe et zéro-padding éventuel.
+     * Ex: A-202 -> A-203, A-09 -> A-10, 12 -> 13, Appt 04 -> Appt 05.
+     */
+    fun incrementApartmentNumber(
+        baseApartmentNumber: String,
+        existingResidents: List<ResidentEntity>
+    ): String {
+        val trimmed = baseApartmentNumber.trim()
+        val existingUpper = existingResidents.map { it.apartmentNumber.trim().uppercase(Locale.US) }.toSet()
+        val allMatches = Regex("\\d+").findAll(trimmed).toList()
+        if (allMatches.isEmpty()) {
+            var idx = 2
+            var candidate = if (trimmed.isNotEmpty()) "$trimmed $idx" else "A-101"
+            while (candidate.uppercase(Locale.US) in existingUpper && idx < 500) {
+                idx++
+                candidate = if (trimmed.isNotEmpty()) "$trimmed $idx" else "A-${100 + idx}"
+            }
+            return candidate
+        }
+
+        val lastMatch = allMatches.last()
+        val prefix = trimmed.substring(0, lastMatch.range.first)
+        val suffix = trimmed.substring(lastMatch.range.last + 1)
+        val digits = lastMatch.value
+        val minWidth = digits.length
+        var nextVal = (digits.toIntOrNull() ?: 0) + 1
+
+        fun formatCandidate(v: Int): String {
+            val numStr = if (digits.startsWith("0") && minWidth > 1) {
+                v.toString().padStart(minWidth, '0')
+            } else {
+                v.toString()
+            }
+            return "$prefix$numStr$suffix"
+        }
+
+        var candidate = formatCandidate(nextVal)
+        var guard = 0
+        while (candidate.uppercase(Locale.US) in existingUpper && guard < 500) {
+            nextVal++
+            candidate = formatCandidate(nextVal)
+            guard++
+        }
+        return candidate
+    }
+
+    /**
+     * Propose automatiquement le prochain numéro d'appartement disponible :
+     * part du dernier voisin de la liste (si présent et cohérent avec le bloc/étage),
+     * sinon calcule la suite selon le bloc et l'étage sélectionnés.
      */
     fun suggestNextApartmentNumber(
         residents: List<ResidentEntity>,
         building: String,
-        floor: Int
+        floor: Int,
+        anchorResident: ResidentEntity? = residents.lastOrNull()
     ): String {
         val cleanBuilding = building.trim()
+        if (anchorResident != null &&
+            anchorResident.building.equals(cleanBuilding, ignoreCase = true) &&
+            anchorResident.floor == floor &&
+            anchorResident.apartmentNumber.isNotBlank()
+        ) {
+            return incrementApartmentNumber(anchorResident.apartmentNumber, residents)
+        }
+
         val prefix = run {
             val tokens = cleanBuilding.split(Regex("[\\s._-]+")).filter { it.isNotBlank() }
             val meaningful = tokens.lastOrNull()?.uppercase(Locale.US) ?: "A"

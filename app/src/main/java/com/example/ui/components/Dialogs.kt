@@ -74,6 +74,7 @@ import com.example.util.MonthUtils
 fun AddEditResidentDialog(
     existing: ResidentEntity? = null,
     existingResidents: List<ResidentEntity> = emptyList(),
+    lastResident: ResidentEntity? = existingResidents.lastOrNull(),
     existingAttachments: List<AttachmentEntity> = emptyList(),
     defaultMonthlyFee: Double,
     currency: String,
@@ -96,13 +97,29 @@ fun AddEditResidentDialog(
         newAttachmentUris: List<Uri>
     ) -> Unit
 ) {
-    var building by remember { mutableStateOf(existing?.building ?: "Bloc A") }
-    var floorText by remember { mutableStateOf(existing?.floor?.toString() ?: "1") }
-    val suggestedApt = remember(existingResidents, building, floorText) {
+    val anchorResident = remember(existingResidents, lastResident) {
+        lastResident ?: existingResidents.lastOrNull()
+    }
+    var building by remember {
+        mutableStateOf(
+            existing?.building
+                ?: anchorResident?.building?.takeIf { it.isNotBlank() }
+                ?: "Bloc A"
+        )
+    }
+    var floorText by remember {
+        mutableStateOf(
+            existing?.floor?.toString()
+                ?: anchorResident?.floor?.toString()
+                ?: "1"
+        )
+    }
+    val suggestedApt = remember(existingResidents, anchorResident, building, floorText) {
         AttachmentStorage.suggestNextApartmentNumber(
             residents = existingResidents,
             building = building,
-            floor = floorText.toIntOrNull() ?: 1
+            floor = floorText.toIntOrNull() ?: (anchorResident?.floor ?: 1),
+            anchorResident = anchorResident
         )
     }
     var aptManuallyEdited by remember { mutableStateOf(existing != null) }
@@ -200,7 +217,15 @@ fun AddEditResidentDialog(
                                 modifier = Modifier.size(16.dp)
                             )
                         },
-                        label = { Text("Suggestion auto : $suggestedApt") },
+                        label = {
+                            Text(
+                                if (anchorResident != null && anchorResident.apartmentNumber.isNotBlank()) {
+                                    "Suite de ${anchorResident.apartmentNumber} → $suggestedApt"
+                                } else {
+                                    "Suggestion auto : $suggestedApt"
+                                }
+                            )
+                        },
                         modifier = Modifier.testTag("apt_auto_suggestion_chip")
                     )
                 }
@@ -320,8 +345,24 @@ fun AddEditResidentDialog(
     )
 }
 
+private fun formatEditableAmount(value: Double): String {
+    if (value <= 0.0) return ""
+    val rounded = kotlin.math.round(value * 100.0) / 100.0
+    return if (rounded % 1.0 == 0.0) {
+        rounded.toLong().toString()
+    } else {
+        String.format(java.util.Locale.US, "%.2f", rounded).trimEnd('0').trimEnd('.')
+    }
+}
+
+private enum class ExtraBudgetAnchor {
+    TOTAL,
+    PER_RESIDENT
+}
+
 @Composable
 fun AddExtraAssessmentDialog(
+    existing: ExtraAssessmentEntity? = null,
     residents: List<ResidentEntity>,
     availableBuildings: List<String>,
     currency: String,
@@ -337,14 +378,36 @@ fun AddExtraAssessmentDialog(
         participantIdsCsv: String
     ) -> Unit
 ) {
-    var category by remember { mutableStateOf(ExtraCategory.CITERNE_EAU) }
-    var urgency by remember { mutableStateOf(ExtraUrgency.URGENT) }
-    var title by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var splitModeTotal by remember { mutableStateOf(true) } // true = diviser total, false = montant fixe / voisin
-    var amountText by remember { mutableStateOf("") }
-    var targetScope by remember { mutableStateOf("TOUS") } // "TOUS", bloc name, or "SELECTION"
-    val selectedIds = remember { mutableStateListOf<String>().apply { addAll(residents.map { it.syncId }) } }
+    var category by remember(existing) {
+        mutableStateOf(existing?.let { ExtraCategory.fromName(it.category) } ?: ExtraCategory.CITERNE_EAU)
+    }
+    var urgency by remember(existing) {
+        mutableStateOf(existing?.let { ExtraUrgency.fromName(it.urgency) } ?: ExtraUrgency.URGENT)
+    }
+    var title by remember(existing) { mutableStateOf(existing?.title ?: "") }
+    var description by remember(existing) { mutableStateOf(existing?.description ?: "") }
+    var targetScope by remember(existing) { mutableStateOf(existing?.targetScope?.ifBlank { "TOUS" } ?: "TOUS") }
+    val selectedIds = remember(existing, residents) {
+        mutableStateListOf<String>().apply {
+            val savedIds = existing?.participantIdsCsv
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+            if (savedIds.isNotEmpty()) {
+                addAll(savedIds)
+            } else {
+                addAll(residents.map { it.syncId })
+            }
+        }
+    }
+    var totalText by remember(existing) {
+        mutableStateOf(existing?.totalTargetAmount?.let(::formatEditableAmount) ?: "")
+    }
+    var perResText by remember(existing) {
+        mutableStateOf(existing?.perResidentAmount?.let(::formatEditableAmount) ?: "")
+    }
+    var budgetAnchor by remember(existing) { mutableStateOf(ExtraBudgetAnchor.TOTAL) }
     var showError by remember { mutableStateOf(false) }
 
     val activeParticipants = remember(targetScope, selectedIds.size, residents) {
@@ -354,19 +417,41 @@ fun AddExtraAssessmentDialog(
             else -> residents.filter { it.building == targetScope }
         }
     }
-    val enteredAmount = amountText.toDoubleOrNull() ?: 0.0
-    val computedTotal = if (splitModeTotal) enteredAmount else enteredAmount * activeParticipants.size
-    val computedPerRes = if (splitModeTotal) {
-        if (activeParticipants.isNotEmpty()) enteredAmount / activeParticipants.size else 0.0
-    } else enteredAmount
+
+    LaunchedEffect(activeParticipants.size, budgetAnchor) {
+        val count = activeParticipants.size
+        if (count <= 0) return@LaunchedEffect
+        when (budgetAnchor) {
+            ExtraBudgetAnchor.TOTAL -> {
+                val tot = totalText.toDoubleOrNull() ?: 0.0
+                if (tot > 0.0) perResText = formatEditableAmount(tot / count)
+            }
+            ExtraBudgetAnchor.PER_RESIDENT -> {
+                val per = perResText.toDoubleOrNull() ?: 0.0
+                if (per > 0.0) totalText = formatEditableAmount(per * count)
+            }
+        }
+    }
+
+    val totalValue = totalText.toDoubleOrNull() ?: 0.0
+    val perResValue = perResText.toDoubleOrNull() ?: 0.0
+    val resolvedTotal = if (totalValue > 0.0) totalValue else perResValue * activeParticipants.size
+    val resolvedPerRes = if (perResValue > 0.0) {
+        perResValue
+    } else if (activeParticipants.isNotEmpty()) {
+        resolvedTotal / activeParticipants.size
+    } else 0.0
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
-                Text("Nouvelle dépense hors mensualité", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "Urgence, citerne d'eau, réparation…",
+                    text = if (existing == null) "Nouvelle dépense hors mensualité" else "Modifier la collecte",
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Text(
+                    text = "Urgence, citerne d'eau, réparation…",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -404,47 +489,84 @@ fun AddExtraAssessmentDialog(
                     isError = showError && title.isBlank(),
                     modifier = Modifier.fillMaxWidth().testTag("extra_title_input")
                 )
-                Text("Priorité", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(ExtraUrgency.URGENT, ExtraUrgency.PLANIFIE).forEach { u ->
+                Text("Priorité / Statut", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val statuses = if (existing != null) {
+                        ExtraUrgency.entries
+                    } else {
+                        listOf(ExtraUrgency.URGENT, ExtraUrgency.PLANIFIE)
+                    }
+                    statuses.forEach { u ->
                         FilterChip(
                             selected = urgency == u,
                             onClick = { urgency = u },
-                            label = { Text(u.labelFr) }
+                            label = { Text(u.labelFr) },
+                            modifier = Modifier.testTag("extra_urgency_${u.name.lowercase()}")
                         )
                     }
                 }
-                Text("Mode de calcul des cotisations", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = splitModeTotal,
-                        onClick = { splitModeTotal = true },
-                        label = { Text("Partager un total") }
+                Text("Budget total & somme par voisin", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = totalText,
+                        onValueChange = { input ->
+                            val clean = input.replace(',', '.')
+                            totalText = clean
+                            budgetAnchor = ExtraBudgetAnchor.TOTAL
+                            showError = false
+                            val tot = clean.toDoubleOrNull()
+                            if (tot != null && tot > 0.0 && activeParticipants.isNotEmpty()) {
+                                perResText = formatEditableAmount(tot / activeParticipants.size)
+                            } else if (clean.isBlank()) {
+                                perResText = ""
+                            }
+                        },
+                        label = { Text("Budget total ($currency)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        isError = showError && resolvedTotal <= 0.0,
+                        modifier = Modifier.weight(1f).testTag("extra_total_input")
                     )
-                    FilterChip(
-                        selected = !splitModeTotal,
-                        onClick = { splitModeTotal = false },
-                        label = { Text("Fixe / voisin") }
+                    OutlinedTextField(
+                        value = perResText,
+                        onValueChange = { input ->
+                            val clean = input.replace(',', '.')
+                            perResText = clean
+                            budgetAnchor = ExtraBudgetAnchor.PER_RESIDENT
+                            showError = false
+                            val per = clean.toDoubleOrNull()
+                            if (per != null && per > 0.0 && activeParticipants.isNotEmpty()) {
+                                totalText = formatEditableAmount(per * activeParticipants.size)
+                            } else if (clean.isBlank()) {
+                                totalText = ""
+                            }
+                        },
+                        label = { Text("Par voisin ($currency)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        isError = showError && resolvedPerRes <= 0.0,
+                        modifier = Modifier.weight(1f).testTag("extra_per_resident_input")
                     )
                 }
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it.replace(',', '.'); showError = false },
-                    label = {
-                        Text(if (splitModeTotal) "Budget total à réunir ($currency) *" else "Quote-part par voisin ($currency) *")
-                    },
-                    supportingText = {
-                        if (enteredAmount > 0 && activeParticipants.isNotEmpty()) {
-                            Text(
-                                "${activeParticipants.size} voisin(s) · ${Formatters.money(computedPerRes, currency)} / voisin · Total ${Formatters.money(computedTotal, currency)}"
-                            )
-                        }
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    isError = showError && enteredAmount <= 0,
-                    modifier = Modifier.fillMaxWidth().testTag("extra_amount_input")
-                )
+                if (activeParticipants.isNotEmpty() && resolvedTotal > 0.0) {
+                    Text(
+                        text = "${activeParticipants.size} voisin(s) · Part ${Formatters.money(resolvedPerRes, currency)} / voisin · Total ${Formatters.money(resolvedTotal, currency)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Text(
+                        text = "Modifiez l'un des deux montants : l'autre se calcule automatiquement selon le nombre de voisins.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Text("Voisins concernés", style = MaterialTheme.typography.labelLarge)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -518,16 +640,16 @@ fun AddExtraAssessmentDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (title.isBlank() || enteredAmount <= 0.0 || activeParticipants.isEmpty()) {
+                    if (title.isBlank() || resolvedTotal <= 0.0 || resolvedPerRes <= 0.0 || activeParticipants.isEmpty()) {
                         showError = true
                     } else {
                         val csv = if (targetScope == "TOUS") "" else activeParticipants.joinToString(",") { it.syncId }
-                        onSave(title, category, urgency, description, computedTotal, computedPerRes, targetScope, csv)
+                        onSave(title, category, urgency, description, resolvedTotal, resolvedPerRes, targetScope, csv)
                     }
                 },
                 modifier = Modifier.testTag("save_extra_button")
             ) {
-                Text("Créer la collecte")
+                Text(if (existing == null) "Créer la collecte" else "Enregistrer")
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }

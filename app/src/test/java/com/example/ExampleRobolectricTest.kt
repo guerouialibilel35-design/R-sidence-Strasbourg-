@@ -34,4 +34,33 @@ class ExampleRobolectricTest {
     assertTrue(com.example.util.AdminPinHelper.verifyPin("2468", salt, hash))
     assertTrue(!com.example.util.AdminPinHelper.verifyPin("1357", salt, hash))
   }
+  @Test
+  fun `apartment auto increment continues from bottom resident`() {
+    val residents = listOf(
+      com.example.data.model.ResidentEntity(
+        syncId = "r1", apartmentNumber = "A-101", building = "Bloc A", floor = 1,
+        fullName = "Un", phone = "", email = "", residentType = "PROPRIETAIRE",
+        monthlyFee = 100.0, moveInDate = "2026-01-01", notes = ""
+      ),
+      com.example.data.model.ResidentEntity(
+        syncId = "r2", apartmentNumber = "B-304", building = "Bloc B", floor = 3,
+        fullName = "Deux", phone = "", email = "", residentType = "PROPRIETAIRE",
+        monthlyFee = 100.0, moveInDate = "2026-01-01", notes = ""
+      )
+    )
+    assertTrue(
+      com.example.util.AttachmentStorage.suggestNextApartmentNumber(
+        residents = residents, building = "Bloc B", floor = 3, anchorResident = residents.last()
+      ) == "B-305"
+    )
+    assertTrue(com.example.util.AttachmentStorage.incrementApartmentNumber("A-09", emptyList()) == "A-10")
+    assertTrue(com.example.util.AttachmentStorage.incrementApartmentNumber("12", emptyList()) == "13")
+    assertTrue(com.example.util.AttachmentStorage.incrementApartmentNumber("Appt 04", emptyList()) == "Appt 05")
+    val withCollision = residents + com.example.data.model.ResidentEntity(
+      syncId = "r3", apartmentNumber = "B-305", building = "Bloc B", floor = 3,
+      fullName = "Trois", phone = "", email = "", residentType = "PROPRIETAIRE",
+      monthlyFee = 100.0, moveInDate = "2026-01-01", notes = ""
+    )
+    assertTrue(com.example.util.AttachmentStorage.incrementApartmentNumber("B-304", withCollision) == "B-306")
+  }
 }

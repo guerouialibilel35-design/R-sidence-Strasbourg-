@@ -130,6 +130,7 @@ fun SyndicApp(viewModel: SyndicViewModel) {
     var paymentTarget by remember { mutableStateOf<Triple<ResidentEntity, String, Double>?>(null) }
     var showLedgerDialog by remember { mutableStateOf<Pair<LedgerType, LedgerEntryEntity?>?>(null) }
     var showAddExtraDialog by remember { mutableStateOf(false) }
+    var editingExtra by remember { mutableStateOf<ExtraAssessmentEntity?>(null) }
     var extraContribTarget by remember { mutableStateOf<Pair<ExtraAssessmentEntity, ExtraParticipantSummary>?>(null) }
     var extraInvoiceTarget by remember { mutableStateOf<ExtraAssessmentEntity?>(null) }
     var deletingExtra by remember { mutableStateOf<ExtraAssessmentEntity?>(null) }
@@ -322,7 +323,14 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                         composable(Routes.EXTRAS) {
                             ExtraExpensesScreen(
                                 state = state,
-                                onAddAssessment = { showAddExtraDialog = true },
+                                onAddAssessment = {
+                                    editingExtra = null
+                                    showAddExtraDialog = true
+                                },
+                                onEditAssessment = { assessment ->
+                                    editingExtra = assessment
+                                    showAddExtraDialog = true
+                                },
                                 onRecordContribution = { assessment, participant ->
                                     extraContribTarget = assessment to participant
                                 },
@@ -468,9 +476,11 @@ fun SyndicApp(viewModel: SyndicViewModel) {
         val currentAtts = editingResident?.let { res ->
             state.attachments.filter { !it.isDeleted && it.ownerType == "RESIDENT" && it.ownerSyncId == res.syncId }
         }.orEmpty()
+        val lastVisibleResident = state.filteredSummaries.lastOrNull()?.resident ?: state.residents.lastOrNull()
         AddEditResidentDialog(
             existing = editingResident,
             existingResidents = state.residents,
+            lastResident = lastVisibleResident,
             existingAttachments = currentAtts,
             defaultMonthlyFee = state.settings.defaultMonthlyFee,
             currency = state.settings.currencySymbol,
@@ -490,13 +500,18 @@ fun SyndicApp(viewModel: SyndicViewModel) {
 
     if (showAddExtraDialog) {
         AddExtraAssessmentDialog(
+            existing = editingExtra,
             residents = state.residents,
             availableBuildings = state.availableBuildings,
             currency = state.settings.currencySymbol,
-            onDismiss = { showAddExtraDialog = false },
-            onSave = { title, cat, urgency, desc, total, perRes, scope, csv ->
-                viewModel.saveExtraAssessment(null, title, cat, urgency, desc, total, perRes, scope, csv)
+            onDismiss = {
                 showAddExtraDialog = false
+                editingExtra = null
+            },
+            onSave = { title, cat, urgency, desc, total, perRes, scope, csv ->
+                viewModel.saveExtraAssessment(editingExtra, title, cat, urgency, desc, total, perRes, scope, csv)
+                showAddExtraDialog = false
+                editingExtra = null
             }
         )
     }

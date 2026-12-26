@@ -330,28 +330,30 @@ fun SyncScreen(
                             )
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Synchronisation automatique",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Envoie instantanément paiements, fiches, factures et photos dès la connexion.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    if (isAdmin) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Synchronisation automatique",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Envoie instantanément paiements, fiches, factures et photos dès la connexion.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = state.settings.autoSyncEnabled,
+                                onCheckedChange = onToggleAutoSync,
+                                modifier = Modifier.testTag("auto_sync_switch")
                             )
                         }
-                        Switch(
-                            checked = state.settings.autoSyncEnabled,
-                            onCheckedChange = onToggleAutoSync,
-                            modifier = Modifier.testTag("auto_sync_switch")
-                        )
                     }
                     if (state.settings.lastSyncTimestamp > 0L) {
                         Text(

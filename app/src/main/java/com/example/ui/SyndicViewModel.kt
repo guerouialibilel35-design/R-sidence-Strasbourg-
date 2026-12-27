@@ -10,6 +10,7 @@ import com.example.cloud.CloudBackupRepository
 import com.example.data.local.AppPreferences
 import com.example.data.local.AppSettings
 import com.example.data.local.SyndicDatabase
+import com.example.data.model.AccountingCategoryGroup
 import com.example.data.model.AccountingFilter
 import com.example.data.model.AttachmentEntity
 import com.example.data.model.ExtraAssessmentEntity
@@ -71,6 +72,7 @@ data class SyndicUiState(
     val selectedBuilding: String? = null, // null = Tous les blocs
     val availableBuildings: List<String> = emptyList(),
     val accountingFilter: AccountingFilter = AccountingFilter.TOUT,
+    val selectedAccountingGroups: Set<AccountingCategoryGroup> = AccountingCategoryGroup.entries.toSet(),
     val residents: List<ResidentEntity> = emptyList(),
     val residentSummaries: List<ResidentMonthSummary> = emptyList(),
     val filteredSummaries: List<ResidentMonthSummary> = emptyList(),
@@ -100,6 +102,9 @@ data class SyndicUiState(
     // KPI du tableau de bord
     val netBalance: Double = 0.0,
     val totalIncomeAllTime: Double = 0.0,
+    val totalMonthlyIncomeAllTime: Double = 0.0,
+    val totalExtraIncomeAllTime: Double = 0.0,
+    val totalOtherIncomeAllTime: Double = 0.0,
     val totalExpenseAllTime: Double = 0.0,
     val monthIncome: Double = 0.0,
     val monthExpense: Double = 0.0,
@@ -128,6 +133,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
     private val _residentFilter = MutableStateFlow(ResidentFilter.TOUS)
     private val _selectedBuilding = MutableStateFlow<String?>(null)
     private val _accountingFilter = MutableStateFlow(AccountingFilter.TOUT)
+    private val _selectedAccountingGroups = MutableStateFlow(AccountingCategoryGroup.entries.toSet())
     private val _isReady = MutableStateFlow(false)
     private val _cloudState = MutableStateFlow(CloudUiState())
 
@@ -162,10 +168,10 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         _searchQuery,
         _residentFilter,
         _selectedBuilding,
-        _accountingFilter,
+        _selectedAccountingGroups,
         repository.pendingSyncCountFlow
-    ) { query, rFilter, building, aFilter, pending ->
-        FilterBundle(query, rFilter, building, aFilter, pending)
+    ) { query, rFilter, building, groups, pending ->
+        FilterBundle(query, rFilter, building, groups, pending)
     }
 
     private val extrasFlow = combine(
@@ -348,14 +354,19 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val filteredLedger = base.ledger.filter { entry ->
-            when (filters.accountingFilter) {
-                AccountingFilter.TOUT -> true
-                AccountingFilter.RECETTES -> entry.type == LedgerType.RECETTE.name
-                AccountingFilter.DEPENSES -> entry.type == LedgerType.DEPENSE.name
-            }
+            AccountingCategoryGroup.of(entry) in filters.selectedAccountingGroups
         }
 
-        val totalIncomeAll = base.ledger.filter { it.type == LedgerType.RECETTE.name }.sumOf { it.amount }
+        val totalMonthlyIncomeAll = base.ledger
+            .filter { AccountingCategoryGroup.of(it) == AccountingCategoryGroup.MENSUALITES }
+            .sumOf { it.amount }
+        val totalExtraIncomeAll = base.ledger
+            .filter { AccountingCategoryGroup.of(it) == AccountingCategoryGroup.EXTRAS }
+            .sumOf { it.amount }
+        val totalOtherIncomeAll = base.ledger
+            .filter { AccountingCategoryGroup.of(it) == AccountingCategoryGroup.AUTRES_RECETTES }
+            .sumOf { it.amount }
+        val totalIncomeAll = totalMonthlyIncomeAll + totalExtraIncomeAll + totalOtherIncomeAll
         val totalExpenseAll = base.ledger.filter { it.type == LedgerType.DEPENSE.name }.sumOf { it.amount }
         val ymFormat = SimpleDateFormat("yyyy-MM", Locale.US)
 
@@ -398,7 +409,8 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             residentFilter = filters.residentFilter,
             selectedBuilding = activeBuildingFilter,
             availableBuildings = availableBuildings,
-            accountingFilter = filters.accountingFilter,
+            accountingFilter = _accountingFilter.value,
+            selectedAccountingGroups = filters.selectedAccountingGroups,
             residents = base.residents,
             residentSummaries = summaries,
             filteredSummaries = filteredSummaries,
@@ -433,6 +445,9 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             lastCloudDiffSummary = base.settings.lastCloudSyncSummary.takeIf { it.isNotBlank() },
             netBalance = totalIncomeAll - totalExpenseAll,
             totalIncomeAllTime = totalIncomeAll,
+            totalMonthlyIncomeAllTime = totalMonthlyIncomeAll,
+            totalExtraIncomeAllTime = totalExtraIncomeAll,
+            totalOtherIncomeAllTime = totalOtherIncomeAll,
             totalExpenseAllTime = totalExpenseAll,
             monthIncome = monthIncome,
             monthExpense = monthExpense,
@@ -457,7 +472,25 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
     fun setSearchQuery(query: String) { _searchQuery.value = query }
     fun setResidentFilter(filter: ResidentFilter) { _residentFilter.value = filter }
     fun setBuildingFilter(building: String?) { _selectedBuilding.value = building }
-    fun setAccountingFilter(filter: AccountingFilter) { _accountingFilter.value = filter }
+    fun setAccountingFilter(filter: AccountingFilter) {
+        _accountingFilter.value = filter
+        _selectedAccountingGroups.value = when (filter) {
+            AccountingFilter.TOUT -> AccountingCategoryGroup.entries.toSet()
+            AccountingFilter.RECETTES -> setOf(
+                AccountingCategoryGroup.MENSUALITES,
+                AccountingCategoryGroup.EXTRAS,
+                AccountingCategoryGroup.AUTRES_RECETTES
+            )
+            AccountingFilter.DEPENSES -> setOf(AccountingCategoryGroup.DEPENSES)
+        }
+    }
+    fun toggleAccountingGroup(group: AccountingCategoryGroup) {
+        val current = _selectedAccountingGroups.value
+        _selectedAccountingGroups.value = if (group in current) current - group else current + group
+    }
+    fun selectAllAccountingGroups() {
+        _selectedAccountingGroups.value = AccountingCategoryGroup.entries.toSet()
+    }
     fun shiftSelectedMonth(delta: Int) {
         _selectedMonthKey.value = MonthUtils.offsetMonth(_selectedMonthKey.value, delta)
     }
@@ -1119,7 +1152,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         val query: String,
         val residentFilter: ResidentFilter,
         val selectedBuilding: String?,
-        val accountingFilter: AccountingFilter,
+        val selectedAccountingGroups: Set<AccountingCategoryGroup>,
         val pendingCount: Int
     )
 

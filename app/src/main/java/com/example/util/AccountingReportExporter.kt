@@ -11,6 +11,7 @@ import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.util.Base64
 import androidx.core.content.FileProvider
+import com.example.data.model.AccountingCategoryGroup
 import com.example.data.model.ExtraAssessmentEntity
 import com.example.data.model.ExtraCategory
 import com.example.data.model.ExtraUrgency
@@ -51,17 +52,70 @@ enum class ReportPeriodPreset(val labelFr: String) {
     CUSTOM("Personnalisée")
 }
 
+enum class ReportDetailMode(val labelFr: String, val descriptionFr: String) {
+    DETAILED("Détaillé (avec noms)", "Affiche les noms, appartements et chaque opération"),
+    SUMMARY_BY_GROUP("Sans noms (synthèse)", "Masque les noms : totaux par bloc, catégorie ou mois")
+}
+
+enum class ReportGrouping(val labelFr: String) {
+    TOTAL("Totalités"),
+    BY_BLOCK("Par bloc"),
+    BY_CATEGORY("Par catégorie"),
+    BY_MONTH("Par mois")
+}
+
+enum class ReportOrientation(val labelFr: String, val widthPt: Int, val heightPt: Int) {
+    PORTRAIT("Portrait", 595, 842),
+    LANDSCAPE("Paysage", 842, 595)
+}
+
+enum class ReportTheme(
+    val labelFr: String,
+    val primaryHex: String,
+    val secondaryHex: String,
+    val lightHex: String,
+    val subtitleTextHex: String
+) {
+    EMERALD("Émeraude", "#0F5C4D", "#1E7462", "#E6F4F1", "#0B3F35"),
+    SLATE_BLUE("Bleu officiel", "#1E3A5F", "#2C5282", "#E8F0F8", "#102A43"),
+    MINIMAL("Sobre (N&B)", "#1F2937", "#4B5563", "#F3F4F6", "#111827")
+}
+
 data class ReportCriteria(
     val includeSummary: Boolean = true,
-    val includeIncome: Boolean = true,
+    val includeMonthlyIncome: Boolean = true,
+    val includeExtraIncome: Boolean = true,
+    val includeOtherIncome: Boolean = true,
     val includeExpenses: Boolean = true,
     val includeExtras: Boolean = true,
     val includePayments: Boolean = true,
     val includeArrears: Boolean = true
 ) {
+    val hasAnyIncomeSelected: Boolean
+        get() = includeMonthlyIncome || includeExtraIncome || includeOtherIncome
+
     val hasAnySelected: Boolean
-        get() = includeSummary || includeIncome || includeExpenses ||
+        get() = includeSummary || hasAnyIncomeSelected || includeExpenses ||
             includeExtras || includePayments || includeArrears
+
+    fun allSelected(): Boolean =
+        includeSummary && includeMonthlyIncome && includeExtraIncome && includeOtherIncome &&
+            includeExpenses && includeExtras && includePayments && includeArrears
+}
+
+data class ReportOptions(
+    val detailMode: ReportDetailMode = ReportDetailMode.DETAILED,
+    val grouping: ReportGrouping = ReportGrouping.BY_BLOCK,
+    val orientation: ReportOrientation = ReportOrientation.PORTRAIT,
+    val theme: ReportTheme = ReportTheme.EMERALD,
+    val includeBlockBreakdown: Boolean = true,
+    val includePdfCharts: Boolean = true,
+    val includeReceiptRefs: Boolean = true,
+    val includeNotes: Boolean = false,
+    val includeSignatures: Boolean = false,
+    val customSubtitle: String = ""
+) {
+    val hideNames: Boolean get() = detailMode == ReportDetailMode.SUMMARY_BY_GROUP
 }
 
 data class ReportDateRange(
@@ -81,6 +135,24 @@ data class GeneratedReport(
     val uploadedOnline: Boolean = false
 )
 
+data class BlockFinancialSummary(
+    val blockName: String,
+    val residentCount: Int,
+    val paymentsCount: Int,
+    val monthlyPaid: Double,
+    val extraPaid: Double,
+    val totalPaid: Double,
+    val arrearsAmount: Double,
+    val unpaidResidentsCount: Int
+)
+
+data class GroupedFinancialRow(
+    val label: String,
+    val detail: String,
+    val count: Int,
+    val amount: Double
+)
+
 data class ReportDataset(
     val residenceName: String,
     val residenceAddress: String,
@@ -90,11 +162,17 @@ data class ReportDataset(
     val endMs: Long,
     val generatedAtMs: Long,
     val criteria: ReportCriteria,
-    val incomeEntries: List<LedgerEntryEntity>,
+    val options: ReportOptions,
+    val monthlyIncomeEntries: List<LedgerEntryEntity>,
+    val extraIncomeEntries: List<LedgerEntryEntity>,
+    val otherIncomeEntries: List<LedgerEntryEntity>,
     val expenseEntries: List<LedgerEntryEntity>,
     val payments: List<Pair<PaymentEntity, ResidentEntity?>>,
     val extras: List<ExtraAssessmentSummary>,
     val arrears: List<ResidentMonthSummary>,
+    val totalMonthlyIncome: Double,
+    val totalExtraIncome: Double,
+    val totalOtherIncome: Double,
     val totalIncome: Double,
     val totalExpense: Double,
     val netBalance: Double,
@@ -102,8 +180,22 @@ data class ReportDataset(
     val totalExtrasCollected: Double,
     val totalExtrasTarget: Double,
     val totalArrearsAmount: Double,
-    val expenseByCategory: List<Pair<LedgerCategory, Double>>
-)
+    val expenseByCategory: List<Pair<LedgerCategory, Double>>,
+    val blockSummaries: List<BlockFinancialSummary>,
+    val groupedMonthlyRows: List<GroupedFinancialRow>,
+    val groupedExtraRows: List<GroupedFinancialRow>,
+    val groupedOtherRows: List<GroupedFinancialRow>,
+    val groupedExpenseRows: List<GroupedFinancialRow>,
+    val groupedPaymentsRows: List<GroupedFinancialRow>,
+    val groupedArrearsRows: List<GroupedFinancialRow>
+) {
+    val selectedIncomeEntries: List<LedgerEntryEntity>
+        get() = buildList {
+            if (criteria.includeMonthlyIncome) addAll(monthlyIncomeEntries)
+            if (criteria.includeExtraIncome) addAll(extraIncomeEntries)
+            if (criteria.includeOtherIncome) addAll(otherIncomeEntries)
+        }.sortedByDescending { it.entryDate }
+}
 
 object AccountingReportExporter {
 
@@ -115,6 +207,7 @@ object AccountingReportExporter {
     private val fileDateFmt = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US)
     private val displayDateFmt = SimpleDateFormat("dd/MM/yyyy", frLocale)
     private val displayDateTimeFmt = SimpleDateFormat("dd/MM/yyyy à HH:mm", frLocale)
+    private val monthKeyFmt = SimpleDateFormat("yyyy-MM", Locale.US)
     private val amountFmt = DecimalFormat("#,##0.00", DecimalFormatSymbols(frLocale).apply {
         groupingSeparator = ' '
         decimalSeparator = ','
@@ -147,9 +240,7 @@ object AccountingReportExporter {
 
         return when (preset) {
             ReportPeriodPreset.ONE_MONTH -> {
-                val start = (nowCal.clone() as Calendar).apply {
-                    set(Calendar.DAY_OF_MONTH, 1)
-                }
+                val start = (nowCal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
                 val s = startOfDay(start)
                 val e = endOfDay(nowCal.clone() as Calendar)
                 ReportDateRange(s, e, "1 mois (${displayDateFmt.format(Date(s))} - ${displayDateFmt.format(Date(e))})")
@@ -185,9 +276,7 @@ object AccountingReportExporter {
                 ReportDateRange(s, e, "Année ${nowCal.get(Calendar.YEAR)}")
             }
 
-            ReportPeriodPreset.ALL -> {
-                ReportDateRange(0L, Long.MAX_VALUE, "Toutes les périodes")
-            }
+            ReportPeriodPreset.ALL -> ReportDateRange(0L, Long.MAX_VALUE, "Toutes les périodes")
 
             ReportPeriodPreset.CUSTOM -> {
                 val rawStart = customStartMs ?: nowMs
@@ -196,11 +285,7 @@ object AccountingReportExporter {
                 val high = maxOf(rawStart, rawEnd)
                 val s = startOfDay(Calendar.getInstance().apply { timeInMillis = low })
                 val e = endOfDay(Calendar.getInstance().apply { timeInMillis = high })
-                ReportDateRange(
-                    startMs = s,
-                    endMs = e,
-                    labelFr = "Du ${displayDateFmt.format(Date(s))} au ${displayDateFmt.format(Date(e))}"
-                )
+                ReportDateRange(s, e, "Du ${displayDateFmt.format(Date(s))} au ${displayDateFmt.format(Date(e))}")
             }
         }
     }
@@ -209,22 +294,30 @@ object AccountingReportExporter {
         state: SyndicUiState,
         dateRange: ReportDateRange,
         criteria: ReportCriteria,
+        options: ReportOptions = ReportOptions(),
         nowMs: Long = System.currentTimeMillis()
     ): ReportDataset {
         val residentsById = state.residents.associateBy { it.syncId }
+        val paymentsById = state.payments.associateBy { it.syncId }
+        val extraContribToResident = mutableMapOf<String, ResidentEntity>()
+        state.extraSummaries.forEach { ex ->
+            ex.participants.forEach { p ->
+                p.contributions.forEach { c ->
+                    extraContribToResident[c.syncId] = p.resident
+                }
+            }
+        }
+
         val inRange: (Long) -> Boolean = { ts -> ts in dateRange.startMs..dateRange.endMs }
 
         val periodLedger = state.ledgerEntries
             .filter { !it.isDeleted && inRange(it.entryDate) }
             .sortedByDescending { it.entryDate }
 
-        val incomeEntries = if (criteria.includeIncome || criteria.includeSummary) {
-            periodLedger.filter { it.type == LedgerType.RECETTE.name }
-        } else emptyList()
-
-        val expenseEntries = if (criteria.includeExpenses || criteria.includeSummary) {
-            periodLedger.filter { it.type == LedgerType.DEPENSE.name }
-        } else emptyList()
+        val allMonthly = periodLedger.filter { AccountingCategoryGroup.of(it) == AccountingCategoryGroup.MENSUALITES }
+        val allExtrasInc = periodLedger.filter { AccountingCategoryGroup.of(it) == AccountingCategoryGroup.EXTRAS }
+        val allOtherInc = periodLedger.filter { AccountingCategoryGroup.of(it) == AccountingCategoryGroup.AUTRES_RECETTES }
+        val allExpenses = periodLedger.filter { AccountingCategoryGroup.of(it) == AccountingCategoryGroup.DEPENSES }
 
         val payments = state.payments
             .filter { !it.isDeleted && inRange(it.paymentDate) }
@@ -238,18 +331,125 @@ object AccountingReportExporter {
             .filter { it.totalArrears > 0.01 }
             .sortedByDescending { it.totalArrears }
 
-        val totalIncome = periodLedger
-            .filter { it.type == LedgerType.RECETTE.name }
-            .sumOf { it.amount }
-        val totalExpense = periodLedger
-            .filter { it.type == LedgerType.DEPENSE.name }
-            .sumOf { it.amount }
+        val totalMonthly = allMonthly.sumOf { it.amount }
+        val totalExtrasInc = allExtrasInc.sumOf { it.amount }
+        val totalOtherInc = allOtherInc.sumOf { it.amount }
+        val totalIncome = totalMonthly + totalExtrasInc + totalOtherInc
+        val totalExpense = allExpenses.sumOf { it.amount }
 
-        val expenseByCategory = periodLedger
-            .filter { it.type == LedgerType.DEPENSE.name }
+        val expenseByCategory = allExpenses
             .groupBy { LedgerCategory.fromName(it.category) }
             .map { (cat, list) -> cat to list.sumOf { it.amount } }
             .sortedByDescending { it.second }
+
+        fun blockForLedger(entry: LedgerEntryEntity): String {
+            val linkedId = entry.linkedPaymentSyncId
+            if (!linkedId.isNullOrBlank()) {
+                paymentsById[linkedId]?.let { pay ->
+                    residentsById[pay.residentSyncId]?.building?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+                }
+                extraContribToResident[linkedId]?.building?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+            }
+            return "Général / Non rattaché"
+        }
+
+        // Ventilation par bloc
+        val allBlocks = buildSet {
+            state.residents.mapNotNull { it.building.trim().takeIf { b -> b.isNotEmpty() } }.forEach { add(it) }
+            payments.mapNotNull { it.second?.building?.trim()?.takeIf { b -> b.isNotEmpty() } }.forEach { add(it) }
+            allExtrasInc.map { blockForLedger(it) }.filter { it != "Général / Non rattaché" }.forEach { add(it) }
+        }.sorted()
+
+        val blockSummaries = allBlocks.map { block ->
+            val blockResCount = state.residents.count { it.building.trim() == block }
+            val blockPayments = payments.filter { it.second?.building?.trim() == block }
+            val monthlyPaid = allMonthly.filter { blockForLedger(it) == block }.sumOf { it.amount }
+                .takeIf { it > 0.0 } ?: blockPayments.sumOf { it.first.amountPaid }
+            val extraPaid = allExtrasInc.filter { blockForLedger(it) == block }.sumOf { it.amount }
+            val blockArrears = arrears.filter { it.resident.building.trim() == block }
+            BlockFinancialSummary(
+                blockName = block,
+                residentCount = blockResCount,
+                paymentsCount = blockPayments.size,
+                monthlyPaid = monthlyPaid,
+                extraPaid = extraPaid,
+                totalPaid = monthlyPaid + extraPaid,
+                arrearsAmount = blockArrears.sumOf { it.totalArrears },
+                unpaidResidentsCount = blockArrears.size
+            )
+        }
+
+        fun groupLedger(entries: List<LedgerEntryEntity>, defaultLabel: String): List<GroupedFinancialRow> {
+            if (entries.isEmpty()) return emptyList()
+            return when (options.grouping) {
+                ReportGrouping.TOTAL -> listOf(
+                    GroupedFinancialRow(
+                        label = defaultLabel,
+                        detail = "${entries.size} opération(s)",
+                        count = entries.size,
+                        amount = entries.sumOf { it.amount }
+                    )
+                )
+
+                ReportGrouping.BY_BLOCK -> entries
+                    .groupBy { blockForLedger(it) }
+                    .map { (blk, list) ->
+                        GroupedFinancialRow(blk, "${list.size} opération(s)", list.size, list.sumOf { it.amount })
+                    }
+                    .sortedBy { it.label }
+
+                ReportGrouping.BY_CATEGORY -> entries
+                    .groupBy { LedgerCategory.fromName(it.category).labelFr }
+                    .map { (cat, list) ->
+                        GroupedFinancialRow(cat, "${list.size} opération(s)", list.size, list.sumOf { it.amount })
+                    }
+                    .sortedByDescending { it.amount }
+
+                ReportGrouping.BY_MONTH -> entries
+                    .groupBy { monthKeyFmt.format(Date(it.entryDate)) }
+                    .toSortedMap(compareByDescending { it })
+                    .map { (mk, list) ->
+                        GroupedFinancialRow(
+                            MonthUtils.formatMonthLabel(mk),
+                            "${list.size} opération(s)",
+                            list.size,
+                            list.sumOf { it.amount }
+                        )
+                    }
+            }
+        }
+
+        val groupedPayments = when {
+            payments.isEmpty() -> emptyList()
+            options.grouping == ReportGrouping.TOTAL -> listOf(
+                GroupedFinancialRow("Total paiements mensualités", "${payments.size} reçu(s)", payments.size, payments.sumOf { it.first.amountPaid })
+            )
+            options.grouping == ReportGrouping.BY_MONTH -> payments
+                .groupBy { it.first.periodMonth }
+                .toSortedMap(compareByDescending { it })
+                .map { (mk, list) ->
+                    GroupedFinancialRow(MonthUtils.formatMonthLabel(mk), "${list.size} paiement(s)", list.size, list.sumOf { it.first.amountPaid })
+                }
+            else -> payments
+                .groupBy { it.second?.building?.trim().takeUnless { b -> b.isNullOrEmpty() } ?: "Non rattaché" }
+                .map { (blk, list) ->
+                    GroupedFinancialRow(blk, "${list.size} paiement(s)", list.size, list.sumOf { it.first.amountPaid })
+                }
+                .sortedBy { it.label }
+        }
+
+        val groupedArrears = when {
+            arrears.isEmpty() -> emptyList()
+            options.grouping == ReportGrouping.TOTAL -> listOf(
+                GroupedFinancialRow("Total impayés cumulés", "${arrears.size} logement(s)", arrears.size, arrears.sumOf { it.totalArrears })
+            )
+            else -> arrears
+                .groupBy { it.resident.building.trim().ifBlank { "Non rattaché" } }
+                .map { (blk, list) ->
+                    GroupedFinancialRow(blk, "${list.size} logement(s) en retard", list.size, list.sumOf { it.totalArrears })
+                }
+                .sortedBy { it.label }
+        }
 
         return ReportDataset(
             residenceName = state.settings.residenceName.ifBlank { "Residence Strasbourg" },
@@ -260,11 +460,17 @@ object AccountingReportExporter {
             endMs = dateRange.endMs,
             generatedAtMs = nowMs,
             criteria = criteria,
-            incomeEntries = incomeEntries,
-            expenseEntries = expenseEntries,
+            options = options,
+            monthlyIncomeEntries = allMonthly,
+            extraIncomeEntries = allExtrasInc,
+            otherIncomeEntries = allOtherInc,
+            expenseEntries = allExpenses,
             payments = payments,
             extras = extras,
             arrears = arrears,
+            totalMonthlyIncome = totalMonthly,
+            totalExtraIncome = totalExtrasInc,
+            totalOtherIncome = totalOtherInc,
             totalIncome = totalIncome,
             totalExpense = totalExpense,
             netBalance = totalIncome - totalExpense,
@@ -272,7 +478,14 @@ object AccountingReportExporter {
             totalExtrasCollected = extras.sumOf { it.collectedAmount },
             totalExtrasTarget = extras.sumOf { it.expectedTotal },
             totalArrearsAmount = arrears.sumOf { it.totalArrears },
-            expenseByCategory = expenseByCategory
+            expenseByCategory = expenseByCategory,
+            blockSummaries = blockSummaries,
+            groupedMonthlyRows = groupLedger(allMonthly, "Total recettes mensualités"),
+            groupedExtraRows = groupLedger(allExtrasInc, "Total recettes extras"),
+            groupedOtherRows = groupLedger(allOtherInc, "Total autres recettes"),
+            groupedExpenseRows = groupLedger(allExpenses, "Total dépenses"),
+            groupedPaymentsRows = groupedPayments,
+            groupedArrearsRows = groupedArrears
         )
     }
 
@@ -281,19 +494,21 @@ object AccountingReportExporter {
         state: SyndicUiState,
         format: ReportFormat,
         dateRange: ReportDateRange,
-        criteria: ReportCriteria
+        criteria: ReportCriteria,
+        options: ReportOptions = ReportOptions()
     ): Result<GeneratedReport> {
         return runCatching {
-            val dataset = buildDataset(state, dateRange, criteria)
+            val dataset = buildDataset(state, dateRange, criteria, options)
             val dir = reportsDir(context)
             val slug = dataset.residenceName
                 .lowercase(frLocale)
                 .replace(Regex("[^a-z0-9]+"), "_")
                 .trim('_')
-                .take(24)
+                .take(20)
                 .ifBlank { "residence" }
+            val modeSuffix = if (options.hideNames) "_synthese" else "_detail"
             val stamp = fileDateFmt.format(Date(dataset.generatedAtMs))
-            val fileName = "rapport_compta_${slug}_$stamp.${format.extension}"
+            val fileName = "rapport_compta_${slug}${modeSuffix}_$stamp.${format.extension}"
             val file = File(dir, fileName)
 
             when (format) {
@@ -317,17 +532,19 @@ object AccountingReportExporter {
 
     fun buildCsv(dataset: ReportDataset): String {
         val sb = StringBuilder()
-        // UTF-8 BOM pour ouverture correcte des accents dans Excel
         sb.append('\uFEFF')
         val c = dataset.currency
+        val opt = dataset.options
 
         fun row(vararg cols: String) {
             sb.append(cols.joinToString(";") { csvEscape(it) }).append("\r\n")
         }
 
         row("RAPPORT COMPTABLE", dataset.residenceName)
+        if (opt.customSubtitle.isNotBlank()) row("Objet", opt.customSubtitle.trim())
         if (dataset.residenceAddress.isNotBlank()) row("Adresse", dataset.residenceAddress)
         row("Période", dataset.periodLabel)
+        row("Présentation", if (opt.hideNames) "Synthèse sans noms (${opt.grouping.labelFr})" else "Détaillé avec noms")
         row("Généré le", displayDateTimeFmt.format(Date(dataset.generatedAtMs)))
         row("Devise", c)
         sb.append("\r\n")
@@ -335,16 +552,12 @@ object AccountingReportExporter {
         if (dataset.criteria.includeSummary) {
             row("SYNTHÈSE FINANCIÈRE")
             row("Indicateur", "Montant ($c)")
+            row("Recettes mensualités", csvNumberFmt.format(dataset.totalMonthlyIncome))
+            row("Recettes extras", csvNumberFmt.format(dataset.totalExtraIncome))
+            row("Autres recettes", csvNumberFmt.format(dataset.totalOtherIncome))
             row("Total recettes", csvNumberFmt.format(dataset.totalIncome))
             row("Total dépenses", csvNumberFmt.format(dataset.totalExpense))
             row("Solde net", csvNumberFmt.format(dataset.netBalance))
-            if (dataset.criteria.includePayments) {
-                row("Paiements voisins encaissés", csvNumberFmt.format(dataset.totalPaymentsAmount))
-            }
-            if (dataset.criteria.includeExtras) {
-                row("Extras collectés", csvNumberFmt.format(dataset.totalExtrasCollected))
-                row("Extras objectif", csvNumberFmt.format(dataset.totalExtrasTarget))
-            }
             if (dataset.criteria.includeArrears) {
                 row("Total impayés cumulés", csvNumberFmt.format(dataset.totalArrearsAmount))
             }
@@ -360,60 +573,106 @@ object AccountingReportExporter {
             sb.append("\r\n")
         }
 
-        if (dataset.criteria.includeIncome) {
-            row("RECETTES (${dataset.incomeEntries.size})")
-            row("Date", "Intitulé", "Catégorie", "Mode", "Référence", "Montant ($c)", "Notes")
-            dataset.incomeEntries.forEach { e ->
+        if (opt.includeBlockBreakdown && dataset.blockSummaries.isNotEmpty()) {
+            row("VENTILATION PAR BLOC")
+            row("Bloc", "Logements", "Mensualités ($c)", "Extras ($c)", "Total encaissé ($c)", "Impayés ($c)")
+            dataset.blockSummaries.forEach { b ->
                 row(
-                    displayDateFmt.format(Date(e.entryDate)),
-                    e.title,
-                    LedgerCategory.fromName(e.category).labelFr,
-                    PaymentMethod.fromName(e.method).labelFr,
-                    e.receiptRef,
-                    csvNumberFmt.format(e.amount),
-                    e.description
+                    b.blockName,
+                    b.residentCount.toString(),
+                    csvNumberFmt.format(b.monthlyPaid),
+                    csvNumberFmt.format(b.extraPaid),
+                    csvNumberFmt.format(b.totalPaid),
+                    csvNumberFmt.format(b.arrearsAmount)
                 )
             }
             sb.append("\r\n")
         }
 
-        if (dataset.criteria.includeExpenses) {
-            row("DÉPENSES (${dataset.expenseEntries.size})")
-            row("Date", "Intitulé", "Catégorie", "Mode", "Référence", "Montant ($c)", "Notes")
-            dataset.expenseEntries.forEach { e ->
-                row(
-                    displayDateFmt.format(Date(e.entryDate)),
-                    e.title,
-                    LedgerCategory.fromName(e.category).labelFr,
-                    PaymentMethod.fromName(e.method).labelFr,
-                    e.receiptRef,
-                    csvNumberFmt.format(e.amount),
-                    e.description
-                )
+        fun writeLedgerCsvSection(title: String, entries: List<LedgerEntryEntity>, grouped: List<GroupedFinancialRow>, hideDetailTitles: Boolean) {
+            if (hideDetailTitles) {
+                row("$title — ${opt.grouping.labelFr.uppercase(frLocale)}")
+                row("Libellé", "Nombre", "Montant ($c)")
+                grouped.forEach { g ->
+                    row(g.label, g.count.toString(), csvNumberFmt.format(g.amount))
+                }
+            } else {
+                row("$title (${entries.size})")
+                val headers = buildList {
+                    add("Date")
+                    add("Intitulé")
+                    add("Catégorie")
+                    add("Mode")
+                    if (opt.includeReceiptRefs) add("Référence")
+                    add("Montant ($c)")
+                    if (opt.includeNotes) add("Notes")
+                }
+                row(*headers.toTypedArray())
+                entries.forEach { e ->
+                    val cols = buildList {
+                        add(displayDateFmt.format(Date(e.entryDate)))
+                        add(e.title)
+                        add(LedgerCategory.fromName(e.category).labelFr)
+                        add(PaymentMethod.fromName(e.method).labelFr)
+                        if (opt.includeReceiptRefs) add(e.receiptRef)
+                        add(csvNumberFmt.format(e.amount))
+                        if (opt.includeNotes) add(e.description)
+                    }
+                    row(*cols.toTypedArray())
+                }
             }
             sb.append("\r\n")
+        }
+
+        if (dataset.criteria.includeMonthlyIncome) {
+            writeLedgerCsvSection("RECETTES MENSUALITÉS", dataset.monthlyIncomeEntries, dataset.groupedMonthlyRows, opt.hideNames)
+        }
+        if (dataset.criteria.includeExtraIncome) {
+            writeLedgerCsvSection("RECETTES EXTRAS", dataset.extraIncomeEntries, dataset.groupedExtraRows, opt.hideNames)
+        }
+        if (dataset.criteria.includeOtherIncome) {
+            writeLedgerCsvSection("AUTRES RECETTES", dataset.otherIncomeEntries, dataset.groupedOtherRows, opt.hideNames)
+        }
+        if (dataset.criteria.includeExpenses) {
+            writeLedgerCsvSection("DÉPENSES", dataset.expenseEntries, dataset.groupedExpenseRows, opt.hideNames)
         }
 
         if (dataset.criteria.includePayments) {
-            row("DÉTAIL DES PAIEMENTS PAR VOISIN (${dataset.payments.size})")
-            row("Date", "Appartement", "Voisin", "Mois concerné", "Mode", "Reçu", "Montant payé ($c)", "Attendu ($c)")
-            dataset.payments.forEach { (p, res) ->
-                row(
-                    displayDateFmt.format(Date(p.paymentDate)),
-                    res?.apartmentNumber ?: "—",
-                    res?.fullName ?: "Voisin supprimé",
-                    p.periodMonth,
-                    PaymentMethod.fromName(p.method).labelFr,
-                    p.receiptRef,
-                    csvNumberFmt.format(p.amountPaid),
-                    csvNumberFmt.format(p.expectedAmount)
-                )
+            if (opt.hideNames) {
+                row("PAIEMENTS MENSUALITÉS (SANS NOMS — ${opt.grouping.labelFr.uppercase(frLocale)})")
+                row("Groupe", "Nombre", "Montant ($c)")
+                dataset.groupedPaymentsRows.forEach { g ->
+                    row(g.label, g.count.toString(), csvNumberFmt.format(g.amount))
+                }
+            } else {
+                row("DÉTAIL DES PAIEMENTS PAR VOISIN (${dataset.payments.size})")
+                val headers = buildList {
+                    add("Date"); add("Appartement"); add("Bloc"); add("Voisin"); add("Mois"); add("Mode")
+                    if (opt.includeReceiptRefs) add("Reçu")
+                    add("Montant payé ($c)")
+                    if (opt.includeNotes) add("Notes")
+                }
+                row(*headers.toTypedArray())
+                dataset.payments.forEach { (p, res) ->
+                    val cols = buildList {
+                        add(displayDateFmt.format(Date(p.paymentDate)))
+                        add(res?.apartmentNumber ?: "—")
+                        add(res?.building ?: "—")
+                        add(res?.fullName ?: "Voisin supprimé")
+                        add(p.periodMonth)
+                        add(PaymentMethod.fromName(p.method).labelFr)
+                        if (opt.includeReceiptRefs) add(p.receiptRef)
+                        add(csvNumberFmt.format(p.amountPaid))
+                        if (opt.includeNotes) add(p.notes)
+                    }
+                    row(*cols.toTypedArray())
+                }
             }
             sb.append("\r\n")
         }
 
         if (dataset.criteria.includeExtras) {
-            row("COTISATIONS HORS MENSUALITÉS (${dataset.extras.size})")
+            row("ÉTAT DES COLLECTES HORS MENSUALITÉS (${dataset.extras.size})")
             row("Titre", "Catégorie", "Urgence", "Cible", "Collecté ($c)", "Budget ($c)", "Restant ($c)", "Statut")
             dataset.extras.forEach { ex ->
                 val a: ExtraAssessmentEntity = ex.assessment
@@ -432,17 +691,25 @@ object AccountingReportExporter {
         }
 
         if (dataset.criteria.includeArrears) {
-            row("IMPAYÉS EN COURS (${dataset.arrears.size})")
-            row("Appartement", "Bâtiment", "Voisin", "Téléphone", "Mois impayés", "Total dû ($c)")
-            dataset.arrears.forEach { s ->
-                row(
-                    s.resident.apartmentNumber,
-                    s.resident.building,
-                    s.resident.fullName,
-                    s.resident.phone,
-                    s.unpaidMonths.joinToString(", ") { MonthUtils.formatMonthShort(it) },
-                    csvNumberFmt.format(s.totalArrears)
-                )
+            if (opt.hideNames) {
+                row("IMPAYÉS CUMULÉS (SANS NOMS)")
+                row("Groupe", "Logements en retard", "Total dû ($c)")
+                dataset.groupedArrearsRows.forEach { g ->
+                    row(g.label, g.count.toString(), csvNumberFmt.format(g.amount))
+                }
+            } else {
+                row("IMPAYÉS EN COURS (${dataset.arrears.size})")
+                row("Appartement", "Bâtiment", "Voisin", "Téléphone", "Mois impayés", "Total dû ($c)")
+                dataset.arrears.forEach { s ->
+                    row(
+                        s.resident.apartmentNumber,
+                        s.resident.building,
+                        s.resident.fullName,
+                        s.resident.phone,
+                        s.unpaidMonths.joinToString(", ") { MonthUtils.formatMonthShort(it) },
+                        csvNumberFmt.format(s.totalArrears)
+                    )
+                }
             }
         }
 
@@ -452,6 +719,8 @@ object AccountingReportExporter {
     fun buildExcelXml(dataset: ReportDataset): String {
         val sb = StringBuilder()
         val c = xmlEscape(dataset.currency)
+        val opt = dataset.options
+        val theme = opt.theme
 
         fun textCell(value: String, styleId: String = "sCell"): String =
             """<Cell ss:StyleID="$styleId"><Data ss:Type="String">${xmlEscape(value)}</Data></Cell>"""
@@ -464,8 +733,15 @@ object AccountingReportExporter {
         }
 
         fun sheetHeader(title: String, colCount: Int) {
+            val subtitle = buildString {
+                append(dataset.residenceName)
+                if (opt.customSubtitle.isNotBlank()) append(" · ${opt.customSubtitle.trim()}")
+                append(" · ${dataset.periodLabel}")
+                if (opt.hideNames) append(" · Mode sans noms")
+                append(" · ${displayDateTimeFmt.format(Date(dataset.generatedAtMs))}")
+            }
             sb.append("""<Row ss:Height="24"><Cell ss:MergeAcross="${colCount - 1}" ss:StyleID="sBanner"><Data ss:Type="String">${xmlEscape(title)}</Data></Cell></Row>""").append("\n")
-            sb.append("""<Row ss:Height="18"><Cell ss:MergeAcross="${colCount - 1}" ss:StyleID="sSubtitle"><Data ss:Type="String">${xmlEscape("${dataset.residenceName} · ${dataset.periodLabel} · Généré le ${displayDateTimeFmt.format(Date(dataset.generatedAtMs))}")}</Data></Cell></Row>""").append("\n")
+            sb.append("""<Row ss:Height="18"><Cell ss:MergeAcross="${colCount - 1}" ss:StyleID="sSubtitle"><Data ss:Type="String">${xmlEscape(subtitle)}</Data></Cell></Row>""").append("\n")
             sb.append("<Row/>\n")
         }
 
@@ -481,20 +757,20 @@ object AccountingReportExporter {
   <Font ss:FontName="Calibri" ss:Size="10" ss:Color="#1F2937"/>
  </Style>
  <Style ss:ID="sBanner">
-  <Interior ss:Color="#0F5C4D" ss:Pattern="Solid"/>
+  <Interior ss:Color="${theme.primaryHex}" ss:Pattern="Solid"/>
   <Font ss:FontName="Calibri" ss:Size="13" ss:Bold="1" ss:Color="#FFFFFF"/>
   <Alignment ss:Vertical="Center" ss:Indent="1"/>
  </Style>
  <Style ss:ID="sSubtitle">
-  <Interior ss:Color="#E6F4F1" ss:Pattern="Solid"/>
-  <Font ss:FontName="Calibri" ss:Size="9" ss:Italic="1" ss:Color="#0B3F35"/>
+  <Interior ss:Color="${theme.lightHex}" ss:Pattern="Solid"/>
+  <Font ss:FontName="Calibri" ss:Size="9" ss:Italic="1" ss:Color="${theme.subtitleTextHex}"/>
   <Alignment ss:Vertical="Center" ss:Indent="1"/>
  </Style>
  <Style ss:ID="sHeader">
-  <Interior ss:Color="#1E7462" ss:Pattern="Solid"/>
+  <Interior ss:Color="${theme.secondaryHex}" ss:Pattern="Solid"/>
   <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/>
   <Borders>
-   <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B3F35"/>
+   <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="${theme.primaryHex}"/>
   </Borders>
  </Style>
  <Style ss:ID="sCell">
@@ -514,8 +790,8 @@ object AccountingReportExporter {
  </Style>
  <Style ss:ID="sMoneyBold">
   <NumberFormat ss:Format="#,##0.00"/>
-  <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#0F5C4D"/>
-  <Interior ss:Color="#E6F4F1" ss:Pattern="Solid"/>
+  <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="${theme.primaryHex}"/>
+  <Interior ss:Color="${theme.lightHex}" ss:Pattern="Solid"/>
  </Style>
 </Styles>
 """
@@ -523,23 +799,27 @@ object AccountingReportExporter {
 
         if (dataset.criteria.includeSummary) {
             sb.append("""<Worksheet ss:Name="Synthèse"><Table>""").append("\n")
-            sb.append("""<Column ss:Width="230"/><Column ss:Width="130"/><Column ss:Width="90"/>""").append("\n")
+            sb.append("""<Column ss:Width="230"/><Column ss:Width="130"/><Column ss:Width="120"/>""").append("\n")
             sheetHeader("RAPPORT COMPTABLE — SYNTHÈSE", 3)
             if (dataset.residenceAddress.isNotBlank()) {
                 row(textCell("Adresse", "sBold") + textCell(dataset.residenceAddress) + textCell(""))
             }
             row(textCell("Indicateur", "sHeader") + textCell("Montant ($c)", "sHeader") + textCell("Détail", "sHeader"))
-            row(textCell("Total recettes") + numCell(dataset.totalIncome) + textCell("${dataset.incomeEntries.size} écriture(s)"))
+            row(textCell("Recettes mensualités") + numCell(dataset.totalMonthlyIncome) + textCell("${dataset.monthlyIncomeEntries.size} écriture(s)"))
+            row(textCell("Recettes extras") + numCell(dataset.totalExtraIncome) + textCell("${dataset.extraIncomeEntries.size} écriture(s)"))
+            row(textCell("Autres recettes") + numCell(dataset.totalOtherIncome) + textCell("${dataset.otherIncomeEntries.size} écriture(s)"))
+            row(textCell("Total recettes", "sBold") + numCell(dataset.totalIncome, "sMoneyBold") + textCell("", "sBold"))
             row(textCell("Total dépenses") + numCell(dataset.totalExpense) + textCell("${dataset.expenseEntries.size} écriture(s)"))
             row(textCell("Solde net", "sBold") + numCell(dataset.netBalance, "sMoneyBold") + textCell(if (dataset.netBalance >= 0) "Excédent" else "Déficit", "sBold"))
-            if (dataset.criteria.includePayments) {
-                row(textCell("Paiements voisins encaissés") + numCell(dataset.totalPaymentsAmount) + textCell("${dataset.payments.size} reçu(s)"))
-            }
-            if (dataset.criteria.includeExtras) {
-                row(textCell("Cotisations extras collectées") + numCell(dataset.totalExtrasCollected) + textCell("sur ${amountFmt.format(dataset.totalExtrasTarget)} ${dataset.currency}"))
-            }
             if (dataset.criteria.includeArrears) {
-                row(textCell("Total impayés cumulés") + numCell(dataset.totalArrearsAmount) + textCell("${dataset.arrears.size} voisin(s)"))
+                row(textCell("Total impayés cumulés") + numCell(dataset.totalArrearsAmount) + textCell("${dataset.arrears.size} logement(s)"))
+            }
+            if (opt.includeBlockBreakdown && dataset.blockSummaries.isNotEmpty()) {
+                sb.append("<Row/>\n")
+                row(textCell("Bloc", "sHeader") + textCell("Total encaissé ($c)", "sHeader") + textCell("Impayés ($c)", "sHeader"))
+                dataset.blockSummaries.forEach { b ->
+                    row(textCell("${b.blockName} (${b.residentCount} log.)") + numCell(b.totalPaid) + numCell(b.arrearsAmount))
+                }
             }
             if (dataset.expenseByCategory.isNotEmpty()) {
                 sb.append("<Row/>\n")
@@ -552,62 +832,152 @@ object AccountingReportExporter {
             sb.append("</Table></Worksheet>\n")
         }
 
-        if (dataset.criteria.includeIncome || dataset.criteria.includeExpenses) {
-            sb.append("""<Worksheet ss:Name="Écritures"><Table>""").append("\n")
-            sb.append("""<Column ss:Width="80"/><Column ss:Width="75"/><Column ss:Width="170"/><Column ss:Width="115"/><Column ss:Width="85"/><Column ss:Width="95"/><Column ss:Width="95"/>""").append("\n")
-            sheetHeader("LIVRE COMPTABLE", 7)
-            row(
-                textCell("Date", "sHeader") + textCell("Type", "sHeader") +
-                    textCell("Intitulé", "sHeader") + textCell("Catégorie", "sHeader") +
-                    textCell("Mode", "sHeader") + textCell("Référence", "sHeader") +
-                    textCell("Montant ($c)", "sHeader")
-            )
-            val combined = buildList {
-                if (dataset.criteria.includeIncome) addAll(dataset.incomeEntries)
-                if (dataset.criteria.includeExpenses) addAll(dataset.expenseEntries)
-            }.sortedByDescending { it.entryDate }
+        if (dataset.criteria.hasAnyIncomeSelected) {
+            sb.append("""<Worksheet ss:Name="Recettes"><Table>""").append("\n")
+            if (opt.hideNames) {
+                sb.append("""<Column ss:Width="180"/><Column ss:Width="140"/><Column ss:Width="90"/><Column ss:Width="110"/>""").append("\n")
+                sheetHeader("RECETTES — SYNTHÈSE (${opt.grouping.labelFr.uppercase(frLocale)})", 4)
+                row(textCell("Type", "sHeader") + textCell("Groupe", "sHeader") + textCell("Nombre", "sHeader") + textCell("Montant ($c)", "sHeader"))
+                if (dataset.criteria.includeMonthlyIncome) {
+                    dataset.groupedMonthlyRows.forEach { g ->
+                        row(textCell("Mensualités") + textCell(g.label) + numCell(g.count.toDouble()) + numCell(g.amount))
+                    }
+                }
+                if (dataset.criteria.includeExtraIncome) {
+                    dataset.groupedExtraRows.forEach { g ->
+                        row(textCell("Extras") + textCell(g.label) + numCell(g.count.toDouble()) + numCell(g.amount))
+                    }
+                }
+                if (dataset.criteria.includeOtherIncome) {
+                    dataset.groupedOtherRows.forEach { g ->
+                        row(textCell("Autres recettes") + textCell(g.label) + numCell(g.count.toDouble()) + numCell(g.amount))
+                    }
+                }
+            } else {
+                val colCount = 6 + (if (opt.includeReceiptRefs) 1 else 0) + (if (opt.includeNotes) 1 else 0)
+                sb.append("""<Column ss:Width="80"/><Column ss:Width="90"/><Column ss:Width="170"/><Column ss:Width="110"/><Column ss:Width="80"/>""")
+                if (opt.includeReceiptRefs) sb.append("""<Column ss:Width="95"/>""")
+                sb.append("""<Column ss:Width="90"/>""")
+                if (opt.includeNotes) sb.append("""<Column ss:Width="150"/>""")
+                sb.append("\n")
+                sheetHeader("RECETTES DÉTAILLÉES", colCount)
+                val hdr = buildString {
+                    append(textCell("Date", "sHeader"))
+                    append(textCell("Type", "sHeader"))
+                    append(textCell("Intitulé", "sHeader"))
+                    append(textCell("Catégorie", "sHeader"))
+                    append(textCell("Mode", "sHeader"))
+                    if (opt.includeReceiptRefs) append(textCell("Référence", "sHeader"))
+                    append(textCell("Montant ($c)", "sHeader"))
+                    if (opt.includeNotes) append(textCell("Notes", "sHeader"))
+                }
+                row(hdr)
+                dataset.selectedIncomeEntries.forEach { e ->
+                    val grp = AccountingCategoryGroup.of(e).shortLabelFr
+                    val r = buildString {
+                        append(textCell(displayDateFmt.format(Date(e.entryDate))))
+                        append(textCell(grp))
+                        append(textCell(e.title))
+                        append(textCell(LedgerCategory.fromName(e.category).labelFr))
+                        append(textCell(PaymentMethod.fromName(e.method).labelFr))
+                        if (opt.includeReceiptRefs) append(textCell(e.receiptRef))
+                        append(numCell(e.amount))
+                        if (opt.includeNotes) append(textCell(e.description))
+                    }
+                    row(r)
+                }
+            }
+            sb.append("</Table></Worksheet>\n")
+        }
 
-            combined.forEach { e ->
-                row(
-                    textCell(displayDateFmt.format(Date(e.entryDate))) +
-                        textCell(if (e.type == LedgerType.RECETTE.name) "Recette" else "Dépense") +
-                        textCell(e.title) +
-                        textCell(LedgerCategory.fromName(e.category).labelFr) +
-                        textCell(PaymentMethod.fromName(e.method).labelFr) +
-                        textCell(e.receiptRef) +
-                        numCell(e.amount)
-                )
+        if (dataset.criteria.includeExpenses) {
+            sb.append("""<Worksheet ss:Name="Dépenses"><Table>""").append("\n")
+            if (opt.hideNames) {
+                sb.append("""<Column ss:Width="200"/><Column ss:Width="90"/><Column ss:Width="110"/>""").append("\n")
+                sheetHeader("DÉPENSES — SYNTHÈSE (${opt.grouping.labelFr.uppercase(frLocale)})", 3)
+                row(textCell("Groupe", "sHeader") + textCell("Nombre", "sHeader") + textCell("Montant ($c)", "sHeader"))
+                dataset.groupedExpenseRows.forEach { g ->
+                    row(textCell(g.label) + numCell(g.count.toDouble()) + numCell(g.amount))
+                }
+            } else {
+                val colCount = 5 + (if (opt.includeReceiptRefs) 1 else 0) + (if (opt.includeNotes) 1 else 0)
+                sb.append("""<Column ss:Width="80"/><Column ss:Width="180"/><Column ss:Width="115"/><Column ss:Width="85"/>""")
+                if (opt.includeReceiptRefs) sb.append("""<Column ss:Width="95"/>""")
+                sb.append("""<Column ss:Width="95"/>""")
+                if (opt.includeNotes) sb.append("""<Column ss:Width="150"/>""")
+                sb.append("\n")
+                sheetHeader("DÉPENSES DÉTAILLÉES", colCount)
+                val hdr = buildString {
+                    append(textCell("Date", "sHeader"))
+                    append(textCell("Intitulé", "sHeader"))
+                    append(textCell("Catégorie", "sHeader"))
+                    append(textCell("Mode", "sHeader"))
+                    if (opt.includeReceiptRefs) append(textCell("Référence", "sHeader"))
+                    append(textCell("Montant ($c)", "sHeader"))
+                    if (opt.includeNotes) append(textCell("Notes", "sHeader"))
+                }
+                row(hdr)
+                dataset.expenseEntries.forEach { e ->
+                    val r = buildString {
+                        append(textCell(displayDateFmt.format(Date(e.entryDate))))
+                        append(textCell(e.title))
+                        append(textCell(LedgerCategory.fromName(e.category).labelFr))
+                        append(textCell(PaymentMethod.fromName(e.method).labelFr))
+                        if (opt.includeReceiptRefs) append(textCell(e.receiptRef))
+                        append(numCell(e.amount))
+                        if (opt.includeNotes) append(textCell(e.description))
+                    }
+                    row(r)
+                }
             }
             sb.append("</Table></Worksheet>\n")
         }
 
         if (dataset.criteria.includePayments) {
             sb.append("""<Worksheet ss:Name="Paiements"><Table>""").append("\n")
-            sb.append("""<Column ss:Width="80"/><Column ss:Width="65"/><Column ss:Width="150"/><Column ss:Width="75"/><Column ss:Width="85"/><Column ss:Width="105"/><Column ss:Width="90"/>""").append("\n")
-            sheetHeader("DÉTAIL DES PAIEMENTS PAR VOISIN", 7)
-            row(
-                textCell("Date", "sHeader") + textCell("Appt", "sHeader") +
-                    textCell("Voisin", "sHeader") + textCell("Mois", "sHeader") +
-                    textCell("Mode", "sHeader") + textCell("Reçu", "sHeader") +
-                    textCell("Montant ($c)", "sHeader")
-            )
-            dataset.payments.forEach { (p, res) ->
-                row(
-                    textCell(displayDateFmt.format(Date(p.paymentDate))) +
-                        textCell(res?.apartmentNumber ?: "—") +
-                        textCell(res?.fullName ?: "Voisin supprimé") +
-                        textCell(p.periodMonth) +
-                        textCell(PaymentMethod.fromName(p.method).labelFr) +
-                        textCell(p.receiptRef) +
-                        numCell(p.amountPaid)
-                )
+            if (opt.hideNames) {
+                sb.append("""<Column ss:Width="200"/><Column ss:Width="90"/><Column ss:Width="110"/>""").append("\n")
+                sheetHeader("PAIEMENTS — SANS NOMS (${opt.grouping.labelFr.uppercase(frLocale)})", 3)
+                row(textCell("Groupe", "sHeader") + textCell("Reçus", "sHeader") + textCell("Montant ($c)", "sHeader"))
+                dataset.groupedPaymentsRows.forEach { g ->
+                    row(textCell(g.label) + numCell(g.count.toDouble()) + numCell(g.amount))
+                }
+                row(textCell("TOTAL", "sBold") + numCell(dataset.payments.size.toDouble(), "sBold") + numCell(dataset.totalPaymentsAmount, "sMoneyBold"))
+            } else {
+                val colCount = 6 + (if (opt.includeReceiptRefs) 1 else 0) + (if (opt.includeNotes) 1 else 0)
+                sb.append("""<Column ss:Width="80"/><Column ss:Width="65"/><Column ss:Width="145"/><Column ss:Width="75"/><Column ss:Width="85"/>""")
+                if (opt.includeReceiptRefs) sb.append("""<Column ss:Width="100"/>""")
+                sb.append("""<Column ss:Width="90"/>""")
+                if (opt.includeNotes) sb.append("""<Column ss:Width="140"/>""")
+                sb.append("\n")
+                sheetHeader("DÉTAIL DES PAIEMENTS PAR VOISIN", colCount)
+                val hdr = buildString {
+                    append(textCell("Date", "sHeader")); append(textCell("Appt", "sHeader")); append(textCell("Voisin", "sHeader"))
+                    append(textCell("Mois", "sHeader")); append(textCell("Mode", "sHeader"))
+                    if (opt.includeReceiptRefs) append(textCell("Reçu", "sHeader"))
+                    append(textCell("Montant ($c)", "sHeader"))
+                    if (opt.includeNotes) append(textCell("Notes", "sHeader"))
+                }
+                row(hdr)
+                dataset.payments.forEach { (p, res) ->
+                    val r = buildString {
+                        append(textCell(displayDateFmt.format(Date(p.paymentDate))))
+                        append(textCell(res?.apartmentNumber ?: "—"))
+                        append(textCell(res?.fullName ?: "Voisin supprimé"))
+                        append(textCell(p.periodMonth))
+                        append(textCell(PaymentMethod.fromName(p.method).labelFr))
+                        if (opt.includeReceiptRefs) append(textCell(p.receiptRef))
+                        append(numCell(p.amountPaid))
+                        if (opt.includeNotes) append(textCell(p.notes))
+                    }
+                    row(r)
+                }
             }
-            row(textCell("TOTAL", "sBold") + textCell("", "sBold") + textCell("", "sBold") + textCell("", "sBold") + textCell("", "sBold") + textCell("", "sBold") + numCell(dataset.totalPaymentsAmount, "sMoneyBold"))
             sb.append("</Table></Worksheet>\n")
         }
 
         if (dataset.criteria.includeExtras) {
-            sb.append("""<Worksheet ss:Name="Extras"><Table>""").append("\n")
+            sb.append("""<Worksheet ss:Name="Collectes"><Table>""").append("\n")
             sb.append("""<Column ss:Width="170"/><Column ss:Width="105"/><Column ss:Width="80"/><Column ss:Width="95"/><Column ss:Width="95"/><Column ss:Width="95"/>""").append("\n")
             sheetHeader("COTISATIONS HORS MENSUALITÉS", 6)
             row(
@@ -630,28 +1000,37 @@ object AccountingReportExporter {
 
         if (dataset.criteria.includeArrears) {
             sb.append("""<Worksheet ss:Name="Impayés"><Table>""").append("\n")
-            sb.append("""<Column ss:Width="70"/><Column ss:Width="80"/><Column ss:Width="150"/><Column ss:Width="100"/><Column ss:Width="140"/><Column ss:Width="95"/>""").append("\n")
-            sheetHeader("IMPAYÉS EN COURS", 6)
-            row(
-                textCell("Appt", "sHeader") + textCell("Bâtiment", "sHeader") +
-                    textCell("Voisin", "sHeader") + textCell("Téléphone", "sHeader") +
-                    textCell("Mois impayés", "sHeader") + textCell("Total dû ($c)", "sHeader")
-            )
-            dataset.arrears.forEach { s ->
+            if (opt.hideNames) {
+                sb.append("""<Column ss:Width="200"/><Column ss:Width="120"/><Column ss:Width="110"/>""").append("\n")
+                sheetHeader("IMPAYÉS — SANS NOMS", 3)
+                row(textCell("Groupe", "sHeader") + textCell("Logements", "sHeader") + textCell("Total dû ($c)", "sHeader"))
+                dataset.groupedArrearsRows.forEach { g ->
+                    row(textCell(g.label) + numCell(g.count.toDouble()) + numCell(g.amount))
+                }
+                row(textCell("TOTAL", "sBold") + numCell(dataset.arrears.size.toDouble(), "sBold") + numCell(dataset.totalArrearsAmount, "sMoneyBold"))
+            } else {
+                sb.append("""<Column ss:Width="70"/><Column ss:Width="80"/><Column ss:Width="150"/><Column ss:Width="100"/><Column ss:Width="140"/><Column ss:Width="95"/>""").append("\n")
+                sheetHeader("IMPAYÉS EN COURS", 6)
                 row(
-                    textCell(s.resident.apartmentNumber) +
-                        textCell(s.resident.building) +
-                        textCell(s.resident.fullName) +
-                        textCell(s.resident.phone) +
-                        textCell(s.unpaidMonths.joinToString(", ") { MonthUtils.formatMonthShort(it) }) +
-                        numCell(s.totalArrears)
+                    textCell("Appt", "sHeader") + textCell("Bâtiment", "sHeader") +
+                        textCell("Voisin", "sHeader") + textCell("Téléphone", "sHeader") +
+                        textCell("Mois impayés", "sHeader") + textCell("Total dû ($c)", "sHeader")
                 )
+                dataset.arrears.forEach { s ->
+                    row(
+                        textCell(s.resident.apartmentNumber) +
+                            textCell(s.resident.building) +
+                            textCell(s.resident.fullName) +
+                            textCell(s.resident.phone) +
+                            textCell(s.unpaidMonths.joinToString(", ") { MonthUtils.formatMonthShort(it) }) +
+                            numCell(s.totalArrears)
+                    )
+                }
+                row(textCell("TOTAL", "sBold") + textCell("", "sBold") + textCell("", "sBold") + textCell("", "sBold") + textCell("", "sBold") + numCell(dataset.totalArrearsAmount, "sMoneyBold"))
             }
-            row(textCell("TOTAL", "sBold") + textCell("", "sBold") + textCell("", "sBold") + textCell("", "sBold") + textCell("", "sBold") + numCell(dataset.totalArrearsAmount, "sMoneyBold"))
             sb.append("</Table></Worksheet>\n")
         }
 
-        // Assure au moins 1 feuille si aucune case
         if (!dataset.criteria.hasAnySelected) {
             sb.append("""<Worksheet ss:Name="Rapport"><Table>""")
             sheetHeader("RAPPORT VIDE", 1)
@@ -664,356 +1043,513 @@ object AccountingReportExporter {
     }
 
     private fun writePdf(file: File, dataset: ReportDataset) {
-        val pageWidth = 595
-        val pageHeight = 842
-        val margin = 36f
+        val opt = dataset.options
+        val pageWidth = opt.orientation.widthPt
+        val pageHeight = opt.orientation.heightPt
+        val margin = 34f
         val contentWidth = pageWidth - margin * 2
         val bottomLimit = pageHeight - 48f
 
-        val emerald = Color.rgb(15, 92, 77)
-        val emeraldLight = Color.rgb(230, 244, 241)
+        val primaryColor = Color.parseColor(opt.theme.primaryHex)
+        val lightBg = Color.parseColor(opt.theme.lightHex)
+        val secondaryColor = Color.parseColor(opt.theme.secondaryHex)
         val slateDark = Color.rgb(17, 24, 39)
         val slateMuted = Color.rgb(107, 114, 128)
         val zebra = Color.rgb(246, 248, 247)
-        val border = Color.rgb(222, 228, 226)
-        val redText = Color.rgb(185, 28, 28)
-        val greenText = Color.rgb(4, 120, 87)
+        val border = Color.rgb(220, 226, 224)
+        val redText = if (opt.theme == ReportTheme.MINIMAL) Color.rgb(55, 65, 81) else Color.rgb(185, 28, 28)
+        val greenText = if (opt.theme == ReportTheme.MINIMAL) Color.rgb(17, 24, 39) else Color.rgb(4, 120, 87)
+        val amberBar = if (opt.theme == ReportTheme.MINIMAL) Color.rgb(107, 114, 128) else Color.rgb(217, 119, 6)
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 18f
+            textSize = 17f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(225, 255, 255, 255)
-            textSize = 9.5f
+            color = Color.argb(230, 255, 255, 255)
+            textSize = 9.2f
         }
         val sectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = emerald
-            textSize = 11.5f
+            color = primaryColor
+            textSize = 11f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val headerTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 8.5f
+            textSize = 8.2f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = slateDark
-            textSize = 8.3f
+            textSize = 8.1f
         }
         val bodyBoldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = slateDark
-            textSize = 8.5f
+            textSize = 8.3f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val mutedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = slateMuted
-            textSize = 8f
+            textSize = 7.8f
         }
 
         val pdf = PdfDocument()
         try {
-        val pages = mutableListOf<PdfDocument.Page>()
-        var currentPage: PdfDocument.Page? = null
-        var canvas: Canvas? = null
-        var y = 0f
+            val pages = mutableListOf<PdfDocument.Page>()
+            var currentPage: PdfDocument.Page? = null
+            var canvas: Canvas? = null
+            var y = 0f
 
-        fun startPage(isFirst: Boolean) {
-            currentPage?.let { pdf.finishPage(it) }
-            val info = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pages.size + 1).create()
-            val page = pdf.startPage(info)
-            pages.add(page)
-            currentPage = page
-            val c = page.canvas
-            canvas = c
+            fun startPage(isFirst: Boolean) {
+                currentPage?.let { pdf.finishPage(it) }
+                val info = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pages.size + 1).create()
+                val page = pdf.startPage(info)
+                pages.add(page)
+                currentPage = page
+                val c = page.canvas
+                canvas = c
 
-            if (isFirst) {
-                paint.color = emerald
-                c.drawRoundRect(RectF(margin, 28f, pageWidth - margin, 108f), 10f, 10f, paint)
-                c.drawText(dataset.residenceName.uppercase(frLocale), margin + 16f, 54f, titlePaint)
-                c.drawText("Rapport comptable · ${dataset.periodLabel}", margin + 16f, 74f, subtitlePaint)
-                val meta = buildString {
-                    if (dataset.residenceAddress.isNotBlank()) append("${dataset.residenceAddress} · ")
-                    append("Généré le ${displayDateTimeFmt.format(Date(dataset.generatedAtMs))}")
-                }
-                c.drawText(ellipsize(meta, subtitlePaint, contentWidth - 32f), margin + 16f, 92f, subtitlePaint)
-                y = 126f
-            } else {
-                paint.color = emerald
-                c.drawRect(margin, 26f, pageWidth - margin, 29f, paint)
-                c.drawText("${dataset.residenceName} · ${dataset.periodLabel}", margin, 42f, mutedPaint)
-                y = 58f
-            }
-        }
-
-        fun ensureSpace(needed: Float) {
-            if (y + needed > bottomLimit) {
-                startPage(isFirst = false)
-            }
-        }
-
-        fun drawSectionTitle(title: String) {
-            ensureSpace(34f)
-            val c = canvas ?: return
-            paint.color = emeraldLight
-            c.drawRoundRect(RectF(margin, y, pageWidth - margin, y + 20f), 4f, 4f, paint)
-            c.drawText(title, margin + 8f, y + 14f, sectionPaint)
-            y += 28f
-        }
-
-        fun drawTableHeader(cols: List<Pair<String, Float>>, rightAlignLast: Boolean = true) {
-            ensureSpace(22f)
-            val c = canvas ?: return
-            paint.color = emerald
-            c.drawRect(margin, y, pageWidth - margin, y + 17f, paint)
-            var x = margin + 5f
-            cols.forEachIndexed { idx, (label, width) ->
-                if (rightAlignLast && idx == cols.lastIndex) {
-                    val tw = headerTextPaint.measureText(label)
-                    c.drawText(label, x + width - tw - 8f, y + 11.5f, headerTextPaint)
+                if (isFirst) {
+                    val bannerBottom = if (opt.customSubtitle.isNotBlank()) 114f else 102f
+                    paint.color = primaryColor
+                    c.drawRoundRect(RectF(margin, 24f, pageWidth - margin, bannerBottom), 10f, 10f, paint)
+                    c.drawText(dataset.residenceName.uppercase(frLocale), margin + 16f, 48f, titlePaint)
+                    var lineY = 66f
+                    if (opt.customSubtitle.isNotBlank()) {
+                        c.drawText(ellipsize(opt.customSubtitle.trim(), subtitlePaint, contentWidth - 32f), margin + 16f, lineY, subtitlePaint)
+                        lineY += 15f
+                    }
+                    val modeTag = if (opt.hideNames) "Synthèse sans noms (${opt.grouping.labelFr})" else "Rapport détaillé"
+                    c.drawText("Rapport comptable · ${dataset.periodLabel} · $modeTag", margin + 16f, lineY, subtitlePaint)
+                    val meta = buildString {
+                        if (dataset.residenceAddress.isNotBlank()) append("${dataset.residenceAddress} · ")
+                        append("Généré le ${displayDateTimeFmt.format(Date(dataset.generatedAtMs))}")
+                    }
+                    c.drawText(ellipsize(meta, subtitlePaint, contentWidth - 32f), margin + 16f, lineY + 15f, subtitlePaint)
+                    y = bannerBottom + 16f
                 } else {
-                    c.drawText(ellipsize(label, headerTextPaint, width - 6f), x, y + 11.5f, headerTextPaint)
+                    paint.color = primaryColor
+                    c.drawRect(margin, 24f, pageWidth - margin, 27f, paint)
+                    c.drawText("${dataset.residenceName} · ${dataset.periodLabel}", margin, 39f, mutedPaint)
+                    y = 54f
                 }
-                x += width
             }
-            y += 17f
-        }
 
-        fun drawTableRow(
-            values: List<String>,
-            widths: List<Float>,
-            index: Int,
-            rightAlignLast: Boolean = true,
-            lastColor: Int? = null
-        ) {
-            ensureSpace(17f)
-            val c = canvas ?: return
-            if (index % 2 == 1) {
-                paint.color = zebra
-                c.drawRect(margin, y, pageWidth - margin, y + 15.5f, paint)
+            fun ensureSpace(needed: Float) {
+                if (y + needed > bottomLimit) {
+                    startPage(isFirst = false)
+                }
             }
-            paint.color = border
-            paint.strokeWidth = 0.5f
-            c.drawLine(margin, y + 15.5f, pageWidth - margin, y + 15.5f, paint)
 
-            var x = margin + 5f
-            values.forEachIndexed { idx, text ->
-                val w = widths[idx]
-                if (rightAlignLast && idx == values.lastIndex) {
-                    val prevColor = bodyBoldPaint.color
-                    if (lastColor != null) bodyBoldPaint.color = lastColor
-                    val tw = bodyBoldPaint.measureText(text)
-                    c.drawText(text, x + w - tw - 8f, y + 10.8f, bodyBoldPaint)
-                    bodyBoldPaint.color = prevColor
+            fun drawSectionTitle(title: String) {
+                ensureSpace(34f)
+                val c = canvas ?: return
+                paint.color = lightBg
+                c.drawRoundRect(RectF(margin, y, pageWidth - margin, y + 19f), 4f, 4f, paint)
+                c.drawText(title, margin + 8f, y + 13f, sectionPaint)
+                y += 26f
+            }
+
+            fun drawTableHeader(cols: List<Pair<String, Float>>, rightAlignLast: Boolean = true) {
+                ensureSpace(22f)
+                val c = canvas ?: return
+                paint.color = secondaryColor
+                c.drawRect(margin, y, pageWidth - margin, y + 16.5f, paint)
+                var x = margin + 5f
+                cols.forEachIndexed { idx, (label, width) ->
+                    if (rightAlignLast && idx == cols.lastIndex) {
+                        val tw = headerTextPaint.measureText(label)
+                        c.drawText(label, x + width - tw - 8f, y + 11f, headerTextPaint)
+                    } else {
+                        c.drawText(ellipsize(label, headerTextPaint, width - 6f), x, y + 11f, headerTextPaint)
+                    }
+                    x += width
+                }
+                y += 16.5f
+            }
+
+            fun drawTableRow(
+                values: List<String>,
+                widths: List<Float>,
+                index: Int,
+                rightAlignLast: Boolean = true,
+                lastColor: Int? = null
+            ) {
+                ensureSpace(16.5f)
+                val c = canvas ?: return
+                if (index % 2 == 1) {
+                    paint.color = zebra
+                    c.drawRect(margin, y, pageWidth - margin, y + 15f, paint)
+                }
+                paint.color = border
+                paint.strokeWidth = 0.5f
+                c.drawLine(margin, y + 15f, pageWidth - margin, y + 15f, paint)
+
+                var x = margin + 5f
+                values.forEachIndexed { idx, text ->
+                    val w = widths[idx]
+                    if (rightAlignLast && idx == values.lastIndex) {
+                        val prevColor = bodyBoldPaint.color
+                        if (lastColor != null) bodyBoldPaint.color = lastColor
+                        val tw = bodyBoldPaint.measureText(text)
+                        c.drawText(text, x + w - tw - 8f, y + 10.5f, bodyBoldPaint)
+                        bodyBoldPaint.color = prevColor
+                    } else {
+                        c.drawText(ellipsize(text, bodyPaint, w - 6f), x, y + 10.5f, bodyPaint)
+                    }
+                    x += w
+                }
+                y += 15f
+            }
+
+            fun drawBarChart(title: String, items: List<Triple<String, Double, Int>>) {
+                val maxVal = items.maxOfOrNull { it.second }?.takeIf { it > 0.0 } ?: return
+                val totalVal = items.sumOf { it.second }.takeIf { it > 0.0 } ?: 1.0
+                drawSectionTitle(title)
+                val labelW = contentWidth * 0.34f
+                val valueW = contentWidth * 0.24f
+                val barMaxW = contentWidth - labelW - valueW - 14f
+                items.forEach { (label, value, color) ->
+                    ensureSpace(19f)
+                    val c = canvas ?: return@forEach
+                    c.drawText(ellipsize(label, bodyPaint, labelW - 6f), margin + 4f, y + 10f, bodyPaint)
+                    val barLeft = margin + labelW
+                    paint.color = lightBg
+                    c.drawRoundRect(RectF(barLeft, y + 2f, barLeft + barMaxW, y + 11f), 3f, 3f, paint)
+                    val fillW = ((value / maxVal).toFloat() * barMaxW).coerceAtLeast(3f)
+                    paint.color = color
+                    c.drawRoundRect(RectF(barLeft, y + 2f, barLeft + fillW, y + 11f), 3f, 3f, paint)
+                    val pct = String.format(frLocale, "%.0f%%", (value / totalVal) * 100.0)
+                    val valTxt = "${amountFmt.format(value)} ${dataset.currency} ($pct)"
+                    val tw = bodyBoldPaint.measureText(valTxt)
+                    c.drawText(valTxt, pageWidth - margin - tw - 4f, y + 10f, bodyBoldPaint)
+                    y += 16f
+                }
+                y += 8f
+            }
+
+            fun money(v: Double): String = "${amountFmt.format(v)} ${dataset.currency}"
+
+            fun drawGroupedSection(title: String, rows: List<GroupedFinancialRow>, color: Int) {
+                drawSectionTitle(title)
+                if (rows.isEmpty()) {
+                    ensureSpace(16f)
+                    canvas?.drawText("Aucune donnée sur cette période.", margin + 6f, y + 10f, mutedPaint)
+                    y += 18f
                 } else {
-                    c.drawText(ellipsize(text, bodyPaint, w - 6f), x, y + 10.8f, bodyPaint)
+                    val cols = listOf("Groupe" to contentWidth * 0.56f, "Nombre" to contentWidth * 0.16f, "Montant" to contentWidth * 0.28f)
+                    drawTableHeader(cols)
+                    rows.forEachIndexed { i, g ->
+                        drawTableRow(listOf(g.label, "${g.count}", money(g.amount)), cols.map { it.second }, i, lastColor = color)
+                    }
+                    y += 10f
                 }
-                x += w
             }
-            y += 15.5f
-        }
 
-        fun money(v: Double): String = "${amountFmt.format(v)} ${dataset.currency}"
-
-        startPage(isFirst = true)
-
-        if (dataset.criteria.includeSummary) {
-            val c = canvas!!
-            val gap = 10f
-            val cardW = (contentWidth - gap * 2) / 3f
-            val cards = listOf(
-                Triple("TOTAL RECETTES", money(dataset.totalIncome), greenText),
-                Triple("TOTAL DÉPENSES", money(dataset.totalExpense), redText),
-                Triple("SOLDE NET", money(dataset.netBalance), if (dataset.netBalance >= 0) emerald else redText)
-            )
-            cards.forEachIndexed { idx, (label, value, color) ->
-                val left = margin + idx * (cardW + gap)
-                paint.color = emeraldLight
-                c.drawRoundRect(RectF(left, y, left + cardW, y + 52f), 6f, 6f, paint)
-                c.drawText(label, left + 10f, y + 17f, mutedPaint)
-                val valPaint = Paint(bodyBoldPaint).apply {
-                    this.color = color
-                    textSize = 13f
+            fun drawDetailedLedgerSection(title: String, entries: List<LedgerEntryEntity>, isIncome: Boolean) {
+                drawSectionTitle("$title (${entries.size})")
+                if (entries.isEmpty()) {
+                    ensureSpace(16f)
+                    canvas?.drawText("Aucune écriture sur cette période.", margin + 6f, y + 10f, mutedPaint)
+                    y += 18f
+                    return
                 }
-                c.drawText(ellipsize(value, valPaint, cardW - 18f), left + 10f, y + 38f, valPaint)
-            }
-            y += 66f
+                val dateW = 60f
+                val modeW = 72f
+                val refW = if (opt.includeReceiptRefs) 76f else 0f
+                val amtW = 86f
+                val catW = 88f
+                val titleW = contentWidth - dateW - modeW - refW - amtW - catW
 
-            if (dataset.expenseByCategory.isNotEmpty()) {
-                drawSectionTitle("Ventilation des dépenses par catégorie")
-                val cols = listOf("Catégorie" to 280f, "Part" to 100f, "Montant" to contentWidth - 380f)
+                val cols = buildList {
+                    add("Date" to dateW)
+                    add("Intitulé" to titleW)
+                    add("Catégorie" to catW)
+                    add("Mode" to modeW)
+                    if (opt.includeReceiptRefs) add("Réf." to refW)
+                    add("Montant" to amtW)
+                }
                 drawTableHeader(cols)
-                val totalExp = dataset.totalExpense.takeIf { it > 0.0 } ?: 1.0
-                dataset.expenseByCategory.forEachIndexed { i, (cat, amt) ->
-                    val pct = String.format(frLocale, "%.1f %%", (amt / totalExp) * 100.0)
-                    drawTableRow(listOf(cat.labelFr, pct, money(amt)), cols.map { it.second }, i, lastColor = slateDark)
+                entries.forEachIndexed { i, e ->
+                    val labelTitle = if (opt.includeNotes && e.description.isNotBlank()) {
+                        "${e.title} — ${e.description}"
+                    } else e.title
+                    val vals = buildList {
+                        add(displayDateFmt.format(Date(e.entryDate)))
+                        add(labelTitle)
+                        add(LedgerCategory.fromName(e.category).labelFr)
+                        add(PaymentMethod.fromName(e.method).labelFr)
+                        if (opt.includeReceiptRefs) add(e.receiptRef.ifBlank { "—" })
+                        add((if (isIncome) "+" else "-") + money(e.amount))
+                    }
+                    drawTableRow(vals, cols.map { it.second }, i, lastColor = if (isIncome) greenText else redText)
                 }
-                y += 12f
+                y += 10f
             }
-        }
 
-        if (dataset.criteria.includeIncome) {
-            drawSectionTitle("Recettes (${dataset.incomeEntries.size})")
-            if (dataset.incomeEntries.isEmpty()) {
-                ensureSpace(16f)
-                canvas?.drawText("Aucune recette sur cette période.", margin + 6f, y + 10f, mutedPaint)
-                y += 20f
-            } else {
-                val cols = listOf("Date" to 64f, "Intitulé" to 176f, "Catégorie" to 96f, "Mode" to 82f, "Montant" to contentWidth - 418f)
+            startPage(isFirst = true)
+
+            if (dataset.criteria.includeSummary) {
+                val c = canvas!!
+                val gap = 8f
+                val cardW = (contentWidth - gap * 3) / 4f
+                val cards = listOf(
+                    Triple("MENSUALITÉS", money(dataset.totalMonthlyIncome), greenText),
+                    Triple("EXTRAS", money(dataset.totalExtraIncome), amberBar),
+                    Triple("DÉPENSES", money(dataset.totalExpense), redText),
+                    Triple("SOLDE NET", money(dataset.netBalance), if (dataset.netBalance >= 0) primaryColor else redText)
+                )
+                cards.forEachIndexed { idx, (label, value, color) ->
+                    val left = margin + idx * (cardW + gap)
+                    paint.color = lightBg
+                    c.drawRoundRect(RectF(left, y, left + cardW, y + 48f), 6f, 6f, paint)
+                    c.drawText(label, left + 8f, y + 15f, mutedPaint)
+                    val valPaint = Paint(bodyBoldPaint).apply {
+                        this.color = color
+                        textSize = 11.2f
+                    }
+                    c.drawText(ellipsize(value, valPaint, cardW - 14f), left + 8f, y + 35f, valPaint)
+                }
+                y += 58f
+                if (dataset.totalOtherIncome > 0.0) {
+                    c.drawText(
+                        "Autres recettes de la période : ${money(dataset.totalOtherIncome)}  ·  Total général recettes : ${money(dataset.totalIncome)}",
+                        margin + 4f, y, mutedPaint
+                    )
+                    y += 16f
+                }
+
+                if (opt.includePdfCharts && dataset.totalIncome > 0.0) {
+                    val incBars = buildList {
+                        if (dataset.totalMonthlyIncome > 0.0) add(Triple("Mensualités", dataset.totalMonthlyIncome, greenText))
+                        if (dataset.totalExtraIncome > 0.0) add(Triple("Extras", dataset.totalExtraIncome, amberBar))
+                        if (dataset.totalOtherIncome > 0.0) add(Triple("Autres recettes", dataset.totalOtherIncome, secondaryColor))
+                    }
+                    if (incBars.isNotEmpty()) {
+                        drawBarChart("Répartition des recettes", incBars)
+                    }
+                }
+
+                if (opt.includePdfCharts && dataset.expenseByCategory.isNotEmpty()) {
+                    drawBarChart(
+                        "Ventilation des dépenses par catégorie",
+                        dataset.expenseByCategory.take(8).map { (cat, amt) -> Triple(cat.labelFr, amt, primaryColor) }
+                    )
+                }
+            }
+
+            if (opt.includeBlockBreakdown && dataset.blockSummaries.isNotEmpty()) {
+                drawSectionTitle("Ventilation financière par bloc")
+                val cols = listOf(
+                    "Bloc" to contentWidth * 0.24f,
+                    "Log." to contentWidth * 0.08f,
+                    "Mensualités" to contentWidth * 0.17f,
+                    "Extras" to contentWidth * 0.16f,
+                    "Total enc." to contentWidth * 0.18f,
+                    "Impayés" to contentWidth * 0.17f
+                )
                 drawTableHeader(cols)
-                dataset.incomeEntries.forEachIndexed { i, e ->
+                dataset.blockSummaries.forEachIndexed { i, b ->
                     drawTableRow(
                         listOf(
-                            displayDateFmt.format(Date(e.entryDate)),
-                            e.title,
-                            LedgerCategory.fromName(e.category).labelFr,
-                            PaymentMethod.fromName(e.method).labelFr,
-                            "+${money(e.amount)}"
+                            b.blockName,
+                            "${b.residentCount}",
+                            money(b.monthlyPaid),
+                            money(b.extraPaid),
+                            money(b.totalPaid),
+                            money(b.arrearsAmount)
                         ),
                         cols.map { it.second },
                         i,
-                        lastColor = greenText
+                        lastColor = if (b.arrearsAmount > 0.0) redText else greenText
                     )
                 }
-                y += 12f
+                y += 10f
             }
-        }
 
-        if (dataset.criteria.includeExpenses) {
-            drawSectionTitle("Dépenses (${dataset.expenseEntries.size})")
-            if (dataset.expenseEntries.isEmpty()) {
-                ensureSpace(16f)
-                canvas?.drawText("Aucune dépense sur cette période.", margin + 6f, y + 10f, mutedPaint)
-                y += 20f
-            } else {
-                val cols = listOf("Date" to 64f, "Intitulé" to 176f, "Catégorie" to 96f, "Mode" to 82f, "Montant" to contentWidth - 418f)
-                drawTableHeader(cols)
-                dataset.expenseEntries.forEachIndexed { i, e ->
-                    drawTableRow(
-                        listOf(
-                            displayDateFmt.format(Date(e.entryDate)),
-                            e.title,
-                            LedgerCategory.fromName(e.category).labelFr,
-                            PaymentMethod.fromName(e.method).labelFr,
-                            "-${money(e.amount)}"
-                        ),
-                        cols.map { it.second },
-                        i,
-                        lastColor = redText
-                    )
-                }
-                y += 12f
-            }
-        }
-
-        if (dataset.criteria.includePayments) {
-            drawSectionTitle("Détail des paiements par voisin (${dataset.payments.size})")
-            if (dataset.payments.isEmpty()) {
-                ensureSpace(16f)
-                canvas?.drawText("Aucun paiement enregistré sur cette période.", margin + 6f, y + 10f, mutedPaint)
-                y += 20f
-            } else {
-                val cols = listOf("Date" to 62f, "Appt" to 50f, "Voisin" to 150f, "Mois" to 62f, "Mode" to 90f, "Montant" to contentWidth - 414f)
-                drawTableHeader(cols)
-                dataset.payments.forEachIndexed { i, (p, res) ->
-                    drawTableRow(
-                        listOf(
-                            displayDateFmt.format(Date(p.paymentDate)),
-                            res?.apartmentNumber ?: "—",
-                            res?.fullName ?: "Supprimé",
-                            p.periodMonth,
-                            PaymentMethod.fromName(p.method).labelFr,
-                            money(p.amountPaid)
-                        ),
-                        cols.map { it.second },
-                        i,
-                        lastColor = greenText
-                    )
-                }
-                y += 12f
-            }
-        }
-
-        if (dataset.criteria.includeExtras) {
-            drawSectionTitle("Cotisations hors mensualités (${dataset.extras.size})")
-            if (dataset.extras.isEmpty()) {
-                ensureSpace(16f)
-                canvas?.drawText("Aucune collecte exceptionnelle sur cette période.", margin + 6f, y + 10f, mutedPaint)
-                y += 20f
-            } else {
-                val cols = listOf("Titre" to 170f, "Catégorie" to 95f, "Urgence" to 72f, "Collecté / Budget" to contentWidth - 337f)
-                drawTableHeader(cols)
-                dataset.extras.forEachIndexed { i, ex ->
-                    drawTableRow(
-                        listOf(
-                            ex.assessment.title,
-                            ExtraCategory.fromName(ex.assessment.category).labelFr,
-                            ExtraUrgency.fromName(ex.assessment.urgency).labelFr,
-                            "${money(ex.collectedAmount)} / ${money(ex.expectedTotal)}"
-                        ),
-                        cols.map { it.second },
-                        i
-                    )
-                }
-                y += 12f
-            }
-        }
-
-        if (dataset.criteria.includeArrears) {
-            drawSectionTitle("Impayés cumulés (${dataset.arrears.size} voisin(s) · ${money(dataset.totalArrearsAmount)})")
-            if (dataset.arrears.isEmpty()) {
-                ensureSpace(16f)
-                canvas?.drawText("Aucun impayé actuellement.", margin + 6f, y + 10f, mutedPaint)
-                y += 20f
-            } else {
-                val cols = listOf("Appt" to 58f, "Voisin" to 150f, "Mois impayés" to 190f, "Dû" to contentWidth - 398f)
-                drawTableHeader(cols)
-                dataset.arrears.forEachIndexed { i, s ->
-                    drawTableRow(
-                        listOf(
-                            s.resident.apartmentNumber,
-                            s.resident.fullName,
-                            s.unpaidMonths.joinToString(", ") { MonthUtils.formatMonthShort(it) },
-                            money(s.totalArrears)
-                        ),
-                        cols.map { it.second },
-                        i,
-                        lastColor = redText
-                    )
+            if (dataset.criteria.includeMonthlyIncome) {
+                if (opt.hideNames) {
+                    drawGroupedSection("Recettes mensualités (${opt.grouping.labelFr})", dataset.groupedMonthlyRows, greenText)
+                } else {
+                    drawDetailedLedgerSection("Recettes mensualités", dataset.monthlyIncomeEntries, true)
                 }
             }
-        }
 
-        // Pied de page sur la dernière page (Note : PdfDocument ne permet pas de réécrire les pages finies)
-        currentPage?.let { page ->
-            val fc = page.canvas
-            paint.color = border
-            paint.strokeWidth = 0.7f
-            fc.drawLine(margin, pageHeight - 36f, pageWidth - margin, pageHeight - 36f, paint)
-            fc.drawText(
-                "${dataset.residenceName} · Rapport comptable confidentiel",
-                margin,
-                pageHeight - 22f,
-                mutedPaint
-            )
-            val pageLabel = "Page ${pages.size}"
-            val tw = mutedPaint.measureText(pageLabel)
-            fc.drawText(pageLabel, pageWidth - margin - tw, pageHeight - 22f, mutedPaint)
-            pdf.finishPage(page)
-        }
+            if (dataset.criteria.includeExtraIncome) {
+                if (opt.hideNames) {
+                    drawGroupedSection("Recettes extras (${opt.grouping.labelFr})", dataset.groupedExtraRows, amberBar)
+                } else {
+                    drawDetailedLedgerSection("Recettes extras", dataset.extraIncomeEntries, true)
+                }
+            }
 
-        FileOutputStream(file).use { out ->
-            pdf.writeTo(out)
-        }
+            if (dataset.criteria.includeOtherIncome && (dataset.otherIncomeEntries.isNotEmpty() || !opt.hideNames)) {
+                if (opt.hideNames) {
+                    drawGroupedSection("Autres recettes (${opt.grouping.labelFr})", dataset.groupedOtherRows, secondaryColor)
+                } else {
+                    drawDetailedLedgerSection("Autres recettes", dataset.otherIncomeEntries, true)
+                }
+            }
+
+            if (dataset.criteria.includeExpenses) {
+                if (opt.hideNames) {
+                    drawGroupedSection("Dépenses (${opt.grouping.labelFr})", dataset.groupedExpenseRows, redText)
+                } else {
+                    drawDetailedLedgerSection("Dépenses", dataset.expenseEntries, false)
+                }
+            }
+
+            if (dataset.criteria.includePayments) {
+                if (opt.hideNames) {
+                    drawGroupedSection("Paiements mensualités — sans noms (${opt.grouping.labelFr})", dataset.groupedPaymentsRows, greenText)
+                } else {
+                    drawSectionTitle("Détail des paiements par voisin (${dataset.payments.size})")
+                    if (dataset.payments.isEmpty()) {
+                        ensureSpace(16f)
+                        canvas?.drawText("Aucun paiement enregistré sur cette période.", margin + 6f, y + 10f, mutedPaint)
+                        y += 18f
+                    } else {
+                        val cols = listOf(
+                            "Date" to 60f,
+                            "Appt" to 46f,
+                            "Bloc" to 62f,
+                            "Voisin" to contentWidth - 368f,
+                            "Mois" to 56f,
+                            "Mode" to 64f,
+                            "Montant" to 80f
+                        )
+                        drawTableHeader(cols)
+                        dataset.payments.forEachIndexed { i, (p, res) ->
+                            drawTableRow(
+                                listOf(
+                                    displayDateFmt.format(Date(p.paymentDate)),
+                                    res?.apartmentNumber ?: "—",
+                                    res?.building ?: "—",
+                                    res?.fullName ?: "Supprimé",
+                                    p.periodMonth,
+                                    PaymentMethod.fromName(p.method).labelFr,
+                                    money(p.amountPaid)
+                                ),
+                                cols.map { it.second },
+                                i,
+                                lastColor = greenText
+                            )
+                        }
+                        y += 10f
+                    }
+                }
+            }
+
+            if (dataset.criteria.includeExtras) {
+                drawSectionTitle("État des collectes hors mensualités (${dataset.extras.size})")
+                if (dataset.extras.isEmpty()) {
+                    ensureSpace(16f)
+                    canvas?.drawText("Aucune collecte exceptionnelle sur cette période.", margin + 6f, y + 10f, mutedPaint)
+                    y += 18f
+                } else {
+                    val cols = listOf(
+                        "Titre" to contentWidth * 0.36f,
+                        "Catégorie" to contentWidth * 0.22f,
+                        "Urgence" to contentWidth * 0.14f,
+                        "Collecté / Budget" to contentWidth * 0.28f
+                    )
+                    drawTableHeader(cols)
+                    dataset.extras.forEachIndexed { i, ex ->
+                        drawTableRow(
+                            listOf(
+                                ex.assessment.title,
+                                ExtraCategory.fromName(ex.assessment.category).labelFr,
+                                ExtraUrgency.fromName(ex.assessment.urgency).labelFr,
+                                "${money(ex.collectedAmount)} / ${money(ex.expectedTotal)}"
+                            ),
+                            cols.map { it.second },
+                            i
+                        )
+                    }
+                    y += 10f
+                }
+            }
+
+            if (dataset.criteria.includeArrears) {
+                if (opt.hideNames) {
+                    drawGroupedSection("Impayés cumulés — sans noms (${money(dataset.totalArrearsAmount)})", dataset.groupedArrearsRows, redText)
+                } else {
+                    drawSectionTitle("Impayés cumulés (${dataset.arrears.size} logement(s) · ${money(dataset.totalArrearsAmount)})")
+                    if (dataset.arrears.isEmpty()) {
+                        ensureSpace(16f)
+                        canvas?.drawText("Aucun impayé actuellement.", margin + 6f, y + 10f, mutedPaint)
+                        y += 18f
+                    } else {
+                        val cols = listOf(
+                            "Appt" to 52f,
+                            "Bloc" to 64f,
+                            "Voisin" to contentWidth * 0.26f,
+                            "Mois impayés" to contentWidth - 198f - contentWidth * 0.26f,
+                            "Dû" to 82f
+                        )
+                        drawTableHeader(cols)
+                        dataset.arrears.forEachIndexed { i, s ->
+                            drawTableRow(
+                                listOf(
+                                    s.resident.apartmentNumber,
+                                    s.resident.building,
+                                    s.resident.fullName,
+                                    s.unpaidMonths.joinToString(", ") { MonthUtils.formatMonthShort(it) },
+                                    money(s.totalArrears)
+                                ),
+                                cols.map { it.second },
+                                i,
+                                lastColor = redText
+                            )
+                        }
+                        y += 10f
+                    }
+                }
+            }
+
+            if (opt.includeSignatures) {
+                ensureSpace(80f)
+                y += 10f
+                val c = canvas!!
+                val boxW = (contentWidth - 20f) / 2f
+                listOf("Le Syndic / Administrateur", "Contrôleur / Conseil syndical").forEachIndexed { idx, label ->
+                    val left = margin + idx * (boxW + 20f)
+                    paint.color = lightBg
+                    c.drawRoundRect(RectF(left, y, left + boxW, y + 60f), 6f, 6f, paint)
+                    c.drawText(label, left + 10f, y + 16f, bodyBoldPaint)
+                    c.drawText("Nom, signature et cachet :", left + 10f, y + 30f, mutedPaint)
+                }
+            }
+
+            currentPage?.let { page ->
+                val fc = page.canvas
+                paint.color = border
+                paint.strokeWidth = 0.7f
+                fc.drawLine(margin, pageHeight - 36f, pageWidth - margin, pageHeight - 36f, paint)
+                fc.drawText(
+                    "${dataset.residenceName} · ${if (opt.hideNames) "Synthèse anonyme" else "Rapport comptable confidentiel"}",
+                    margin,
+                    pageHeight - 22f,
+                    mutedPaint
+                )
+                val pageLabel = "Page ${pages.size}"
+                val tw = mutedPaint.measureText(pageLabel)
+                fc.drawText(pageLabel, pageWidth - margin - tw, pageHeight - 22f, mutedPaint)
+                pdf.finishPage(page)
+            }
+
+            FileOutputStream(file).use { out ->
+                pdf.writeTo(out)
+            }
         } finally {
             pdf.close()
         }
     }
 
     private fun ellipsize(text: String, paint: Paint, maxWidth: Float): String {
-        if (paint.measureText(text) <= maxWidth) return text
+        if (maxWidth <= 0f || paint.measureText(text) <= maxWidth) return text
         var trimmed = text
         while (trimmed.length > 1 && paint.measureText("$trimmed…") > maxWidth) {
             trimmed = trimmed.dropLast(1)
@@ -1039,18 +1575,12 @@ object AccountingReportExporter {
 
     fun readBase64ForCloud(file: File): String? {
         if (!file.exists() || file.length() > MAX_INLINE_BASE64_BYTES) return null
-        return runCatching {
-            Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
-        }.getOrNull()
+        return runCatching { Base64.encodeToString(file.readBytes(), Base64.NO_WRAP) }.getOrNull()
     }
 
     fun shareReport(context: Context, report: GeneratedReport): Boolean {
         return runCatching {
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                report.file
-            )
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", report.file)
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = report.mimeType
                 putExtra(Intent.EXTRA_STREAM, uri)
@@ -1070,9 +1600,7 @@ object AccountingReportExporter {
             val out = context.contentResolver.openOutputStream(destUri)
                 ?: throw IllegalStateException("Impossible d'écrire à l'emplacement sélectionné.")
             out.use { output ->
-                report.file.inputStream().use { input ->
-                    input.copyTo(output)
-                }
+                report.file.inputStream().use { input -> input.copyTo(output) }
             }
         }
     }

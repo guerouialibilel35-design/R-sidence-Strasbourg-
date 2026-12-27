@@ -374,7 +374,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
 
                                     Routes.ACCOUNTING -> AccountingScreen(
                                 state = state,
-                                onFilterChange = viewModel::setAccountingFilter,
+                                onToggleGroup = viewModel::toggleAccountingGroup,
+                                onSelectAllGroups = viewModel::selectAllAccountingGroups,
                                 onAddEntry = { type -> showLedgerDialog = type to null },
                                 onEditEntry = { entry -> showLedgerDialog = LedgerType.fromName(entry.type) to entry },
                                 onDeleteEntry = { deletingLedger = it },

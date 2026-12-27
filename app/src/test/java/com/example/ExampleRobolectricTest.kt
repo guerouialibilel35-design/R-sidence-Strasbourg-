@@ -72,6 +72,11 @@ class ExampleRobolectricTest {
       fullName = "Alice Martin", phone = "0600000000", email = "", residentType = "PROPRIETAIRE",
       monthlyFee = 120.0, moveInDate = "2026-01-01", notes = ""
     )
+    val payment = com.example.data.model.PaymentEntity(
+      syncId = "p1", residentSyncId = "r1", periodMonth = "2026-01",
+      amountPaid = 120.0, expectedAmount = 120.0, paymentDate = now,
+      method = "ESPECES", receiptRef = "REC-1", collectedByRole = "GARDIEN"
+    )
     val state = com.example.ui.SyndicUiState(
       settings = com.example.data.local.AppSettings(
         residenceName = "Residence Strasbourg",
@@ -81,9 +86,14 @@ class ExampleRobolectricTest {
       residents = listOf(resident),
       ledgerEntries = listOf(
         com.example.data.model.LedgerEntryEntity(
-          syncId = "l1", type = "RECETTE", category = "COTISATION", title = "Cotisation; Janvier",
+          syncId = "l1", type = "RECETTE", category = "COTISATION", title = "Cotisation; Alice Martin",
           description = "Note", amount = 120.0, entryDate = now, method = "ESPECES",
-          receiptRef = "REC-1", recordedByRole = "SYNDIC"
+          receiptRef = "REC-1", recordedByRole = "SYNDIC", linkedPaymentSyncId = "p1"
+        ),
+        com.example.data.model.LedgerEntryEntity(
+          syncId = "l3", type = "RECETTE", category = "COTISATION_EXTRA", title = "Extra Citerne Alice Martin",
+          description = "", amount = 30.0, entryDate = now, method = "ESPECES",
+          receiptRef = "EXT-1", recordedByRole = "SYNDIC"
         ),
         com.example.data.model.LedgerEntryEntity(
           syncId = "l2", type = "DEPENSE", category = "EAU", title = "Facture eau & gaz",
@@ -91,39 +101,51 @@ class ExampleRobolectricTest {
           receiptRef = "FAC-1", recordedByRole = "SYNDIC"
         )
       ),
-      payments = listOf(
-        com.example.data.model.PaymentEntity(
-          syncId = "p1", residentSyncId = "r1", periodMonth = "2026-01",
-          amountPaid = 120.0, expectedAmount = 120.0, paymentDate = now,
-          method = "ESPECES", receiptRef = "REC-1", collectedByRole = "GARDIEN"
-        )
-      )
+      payments = listOf(payment)
     )
     val customRange = com.example.util.AccountingReportExporter.computeDateRange(
       preset = com.example.util.ReportPeriodPreset.CUSTOM,
       customStartMs = now - 86_400_000L,
       customEndMs = now + 86_400_000L
     )
-    val onlyIncomeCriteria = com.example.util.ReportCriteria(
-      includeSummary = true, includeIncome = true, includeExpenses = false,
-      includeExtras = false, includePayments = false, includeArrears = false
+    val onlyMonthlyCriteria = com.example.util.ReportCriteria(
+      includeSummary = true, includeMonthlyIncome = true, includeExtraIncome = false,
+      includeOtherIncome = false, includeExpenses = false, includeExtras = false,
+      includePayments = false, includeArrears = false
     )
-    val dataset = com.example.util.AccountingReportExporter.buildDataset(state, customRange, onlyIncomeCriteria, now)
-    assertTrue(dataset.totalIncome == 120.0 && dataset.totalExpense == 45.5)
+    val detailedDataset = com.example.util.AccountingReportExporter.buildDataset(state, customRange, onlyMonthlyCriteria, com.example.util.ReportOptions(), now)
+    assertTrue(detailedDataset.totalMonthlyIncome == 120.0 && detailedDataset.totalExtraIncome == 30.0 && detailedDataset.totalExpense == 45.5)
 
-    val csv = com.example.util.AccountingReportExporter.buildCsv(dataset)
-    assertTrue(csv.startsWith("\uFEFF"))
-    assertTrue(csv.contains("\"Cotisation; Janvier\""))
-    assertTrue(!csv.contains("DÉPENSES ("))
+    val detailedCsv = com.example.util.AccountingReportExporter.buildCsv(detailedDataset)
+    assertTrue(detailedCsv.startsWith("\uFEFF"))
+    assertTrue(detailedCsv.contains("\"Cotisation; Alice Martin\""))
+    assertTrue(!detailedCsv.contains("DÉPENSES ("))
 
-    val excel = com.example.util.AccountingReportExporter.buildExcelXml(dataset)
+    // Mode anonyme par bloc sans noms
+    val anonOptions = com.example.util.ReportOptions(
+      detailMode = com.example.util.ReportDetailMode.SUMMARY_BY_GROUP,
+      grouping = com.example.util.ReportGrouping.BY_BLOCK,
+      theme = com.example.util.ReportTheme.SLATE_BLUE,
+      customSubtitle = "Assemblée Générale 2026"
+    )
+    val anonDataset = com.example.util.AccountingReportExporter.buildDataset(state, customRange, com.example.util.ReportCriteria(), anonOptions, now)
+    val anonCsv = com.example.util.AccountingReportExporter.buildCsv(anonDataset)
+    assertTrue(!anonCsv.contains("Alice Martin"))
+    assertTrue(anonCsv.contains("Bloc A"))
+    assertTrue(anonCsv.contains("RECETTES MENSUALITÉS"))
+    assertTrue(anonCsv.contains("RECETTES EXTRAS"))
+    assertTrue(anonCsv.contains("Assemblée Générale 2026"))
+
+    val excel = com.example.util.AccountingReportExporter.buildExcelXml(anonDataset)
     assertTrue(excel.contains("<Workbook"))
+    assertTrue(!excel.contains("Alice Martin"))
     assertTrue(excel.contains("Synthèse"))
-    assertTrue(excel.contains("Écritures"))
+    assertTrue(excel.contains("Recettes"))
+    assertTrue(excel.contains("#1E3A5F")) // Bleu officiel
 
     val csvRes = com.example.util.AccountingReportExporter.exportReport(
       context = context, state = state, format = com.example.util.ReportFormat.CSV,
-      dateRange = customRange, criteria = com.example.util.ReportCriteria()
+      dateRange = customRange, criteria = com.example.util.ReportCriteria(), options = anonOptions
     )
     assertTrue("Expected CSV export success: ${csvRes.exceptionOrNull()}", csvRes.isSuccess)
     val csvReport = csvRes.getOrThrow()
@@ -131,7 +153,7 @@ class ExampleRobolectricTest {
 
     val excelRes = com.example.util.AccountingReportExporter.exportReport(
       context = context, state = state, format = com.example.util.ReportFormat.EXCEL,
-      dateRange = customRange, criteria = com.example.util.ReportCriteria()
+      dateRange = customRange, criteria = com.example.util.ReportCriteria(), options = anonOptions
     )
     assertTrue("Expected Excel export success: ${excelRes.exceptionOrNull()}", excelRes.isSuccess)
     val excelReport = excelRes.getOrThrow()

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,6 +29,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -65,10 +66,16 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.ui.SyndicUiState
 import com.example.util.AccountingReportExporter
+import com.example.util.Formatters
 import com.example.util.GeneratedReport
 import com.example.util.ReportCriteria
+import com.example.util.ReportDetailMode
 import com.example.util.ReportFormat
+import com.example.util.ReportGrouping
+import com.example.util.ReportOptions
+import com.example.util.ReportOrientation
 import com.example.util.ReportPeriodPreset
+import com.example.util.ReportTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -87,18 +94,18 @@ fun AccountingExportDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy", Locale.FRENCH) }
+    val currency = state.settings.currencySymbol
 
     var selectedPreset by remember { mutableStateOf(ReportPeriodPreset.ONE_MONTH) }
     var customStartMs by remember {
-        mutableStateOf(
-            AccountingReportExporter.computeDateRange(ReportPeriodPreset.ONE_MONTH).startMs
-        )
+        mutableStateOf(AccountingReportExporter.computeDateRange(ReportPeriodPreset.ONE_MONTH).startMs)
     }
     var customEndMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var pickingStartDate by remember { mutableStateOf(false) }
     var pickingEndDate by remember { mutableStateOf(false) }
 
     var criteria by remember { mutableStateOf(ReportCriteria()) }
+    var options by remember { mutableStateOf(ReportOptions()) }
     var selectedFormat by remember { mutableStateOf(ReportFormat.PDF) }
     var autoUploadOnline by remember { mutableStateOf(state.isCloudSignedIn) }
 
@@ -123,8 +130,11 @@ fun AccountingExportDialog(
     val activeRange = remember(selectedPreset, customStartMs, customEndMs) {
         AccountingReportExporter.computeDateRange(selectedPreset, customStartMs, customEndMs)
     }
-    val previewDataset = remember(state.ledgerEntries, state.payments, state.extraSummaries, state.arrearsSummaries, activeRange, criteria) {
-        AccountingReportExporter.buildDataset(state, activeRange, criteria)
+    val previewDataset = remember(
+        state.ledgerEntries, state.payments, state.extraSummaries, state.arrearsSummaries,
+        activeRange, criteria, options
+    ) {
+        AccountingReportExporter.buildDataset(state, activeRange, criteria, options)
     }
 
     fun refreshSavedList() {
@@ -155,7 +165,7 @@ fun AccountingExportDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 24.dp),
+                .padding(horizontal = 16.dp, vertical = 20.dp),
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp
@@ -163,10 +173,10 @@ fun AccountingExportDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 760.dp)
+                    .heightIn(max = 780.dp)
                     .verticalScroll(rememberScrollState())
                     .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // En-tête
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -176,14 +186,14 @@ fun AccountingExportDialog(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Choisissez la période, les éléments à inclure et le format du rapport.",
+                        text = "Personnalisez la période, le niveau de détail, les rubriques et la mise en forme.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                // Période
-                SectionLabel("Période")
+                // 1. Période
+                ExportSectionLabel("1. Période")
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -222,34 +232,116 @@ fun AccountingExportDialog(
                     }
                 }
 
-                // Critères (cases à cocher)
-                SectionLabel("Contenu du rapport")
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    CriteriaCheckRow("Synthèse financière (totaux, solde, ventilation)", criteria.includeSummary) {
-                        criteria = criteria.copy(includeSummary = it)
+                // 2. Niveau de détail & regroupement
+                HorizontalDivider()
+                ExportSectionLabel("2. Niveau de détail & regroupement")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ReportDetailMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = options.detailMode == mode,
+                            onClick = { options = options.copy(detailMode = mode) },
+                            leadingIcon = if (mode == ReportDetailMode.SUMMARY_BY_GROUP) {
+                                { Icon(Icons.Rounded.VisibilityOff, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            label = { Text(mode.labelFr) },
+                            modifier = Modifier.testTag("export_detail_${mode.name.lowercase()}")
+                        )
                     }
-                    CriteriaCheckRow("Recettes (${previewDataset.incomeEntries.size})", criteria.includeIncome) {
-                        criteria = criteria.copy(includeIncome = it)
-                    }
-                    CriteriaCheckRow("Dépenses (${previewDataset.expenseEntries.size})", criteria.includeExpenses) {
-                        criteria = criteria.copy(includeExpenses = it)
-                    }
-                    CriteriaCheckRow("Paiements par voisin (${previewDataset.payments.size})", criteria.includePayments) {
-                        criteria = criteria.copy(includePayments = it)
-                    }
-                    CriteriaCheckRow("Cotisations hors mensualités (${previewDataset.extras.size})", criteria.includeExtras) {
-                        criteria = criteria.copy(includeExtras = it)
-                    }
-                    CriteriaCheckRow("Impayés en cours (${previewDataset.arrears.size})", criteria.includeArrears) {
-                        criteria = criteria.copy(includeArrears = it)
+                }
+                Text(
+                    text = options.detailMode.descriptionFr,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (options.hideNames) {
+                    Text(
+                        text = "Regrouper les données par :",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ReportGrouping.entries.forEach { grp ->
+                            FilterChip(
+                                selected = options.grouping == grp,
+                                onClick = { options = options.copy(grouping = grp) },
+                                label = { Text(grp.labelFr) },
+                                modifier = Modifier.testTag("export_group_${grp.name.lowercase()}")
+                            )
+                        }
                     }
                 }
 
-                // Format
-                SectionLabel("Format")
+                // 3. Contenu (séparation mensualités / extras / autres)
+                HorizontalDivider()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ExportSectionLabel("3. Rubriques à inclure")
+                    TextButton(
+                        onClick = {
+                            criteria = if (criteria.allSelected()) {
+                                ReportCriteria(
+                                    includeSummary = false, includeMonthlyIncome = false,
+                                    includeExtraIncome = false, includeOtherIncome = false,
+                                    includeExpenses = false, includeExtras = false,
+                                    includePayments = false, includeArrears = false
+                                )
+                            } else ReportCriteria()
+                        }
+                    ) {
+                        Text(if (criteria.allSelected()) "Tout décocher" else "Tout cocher")
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    CriteriaCheckRow("Synthèse financière (KPI & totaux)", criteria.includeSummary) {
+                        criteria = criteria.copy(includeSummary = it)
+                    }
+                    CriteriaCheckRow(
+                        "Recettes mensualités (${previewDataset.monthlyIncomeEntries.size} · ${Formatters.money(previewDataset.totalMonthlyIncome, currency)})",
+                        criteria.includeMonthlyIncome
+                    ) { criteria = criteria.copy(includeMonthlyIncome = it) }
+                    CriteriaCheckRow(
+                        "Recettes extras (${previewDataset.extraIncomeEntries.size} · ${Formatters.money(previewDataset.totalExtraIncome, currency)})",
+                        criteria.includeExtraIncome
+                    ) { criteria = criteria.copy(includeExtraIncome = it) }
+                    CriteriaCheckRow(
+                        "Autres recettes (${previewDataset.otherIncomeEntries.size} · ${Formatters.money(previewDataset.totalOtherIncome, currency)})",
+                        criteria.includeOtherIncome
+                    ) { criteria = criteria.copy(includeOtherIncome = it) }
+                    CriteriaCheckRow(
+                        "Dépenses (${previewDataset.expenseEntries.size} · ${Formatters.money(previewDataset.totalExpense, currency)})",
+                        criteria.includeExpenses
+                    ) { criteria = criteria.copy(includeExpenses = it) }
+                    CriteriaCheckRow(
+                        if (options.hideNames) "Paiements mensualités (regroupés)" else "Détail des paiements par voisin (${previewDataset.payments.size})",
+                        criteria.includePayments
+                    ) { criteria = criteria.copy(includePayments = it) }
+                    CriteriaCheckRow(
+                        "État des collectes extras (${previewDataset.extras.size})",
+                        criteria.includeExtras
+                    ) { criteria = criteria.copy(includeExtras = it) }
+                    CriteriaCheckRow(
+                        if (options.hideNames) "Impayés cumulés (sans noms)" else "Impayés en cours (${previewDataset.arrears.size})",
+                        criteria.includeArrears
+                    ) { criteria = criteria.copy(includeArrears = it) }
+                }
+
+                // 4. Format & forme du rapport
+                HorizontalDivider()
+                ExportSectionLabel("4. Format & mise en forme")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     ReportFormat.entries.forEach { format ->
                         val icon = when (format) {
@@ -264,6 +356,75 @@ fun AccountingExportDialog(
                             label = { Text(format.labelFr, maxLines = 1) },
                             modifier = Modifier.testTag("export_format_${format.name.lowercase()}")
                         )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = options.customSubtitle,
+                    onValueChange = { options = options.copy(customSubtitle = it.take(80)) },
+                    label = { Text("Objet / sous-titre (optionnel)") },
+                    placeholder = { Text("Ex : Assemblée Générale 2026") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("export_custom_subtitle")
+                )
+
+                if (selectedFormat == ReportFormat.PDF) {
+                    Text(
+                        text = "Orientation PDF",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ReportOrientation.entries.forEach { ori ->
+                            FilterChip(
+                                selected = options.orientation == ori,
+                                onClick = { options = options.copy(orientation = ori) },
+                                label = { Text(ori.labelFr) },
+                                modifier = Modifier.testTag("export_orientation_${ori.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                if (selectedFormat != ReportFormat.CSV) {
+                    Text(
+                        text = "Style visuel",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ReportTheme.entries.forEach { theme ->
+                            FilterChip(
+                                selected = options.theme == theme,
+                                onClick = { options = options.copy(theme = theme) },
+                                label = { Text(theme.labelFr) },
+                                modifier = Modifier.testTag("export_theme_${theme.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                // Options avancées de présentation
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    CriteriaCheckRow("Tableau de ventilation par bloc", options.includeBlockBreakdown) {
+                        options = options.copy(includeBlockBreakdown = it)
+                    }
+                    if (selectedFormat == ReportFormat.PDF) {
+                        CriteriaCheckRow("Graphiques en barres (recettes & dépenses)", options.includePdfCharts) {
+                            options = options.copy(includePdfCharts = it)
+                        }
+                        CriteriaCheckRow("Zone de signatures en bas du rapport", options.includeSignatures) {
+                            options = options.copy(includeSignatures = it)
+                        }
+                    }
+                    if (!options.hideNames) {
+                        CriteriaCheckRow("Inclure les numéros de reçus & références", options.includeReceiptRefs) {
+                            options = options.copy(includeReceiptRefs = it)
+                        }
+                        CriteriaCheckRow("Inclure les notes & descriptions", options.includeNotes) {
+                            options = options.copy(includeNotes = it)
+                        }
                     }
                 }
 
@@ -285,9 +446,9 @@ fun AccountingExportDialog(
                         )
                         Text(
                             text = if (state.isCloudSignedIn) {
-                                "Sauvegarde sur votre compte Google (${state.cloudUserEmail ?: "connecté"})."
+                                "Archive sur votre compte Google (${state.cloudUserEmail ?: "connecté"})."
                             } else {
-                                "Connectez votre compte Google dans Sync pour activer l'archivage en ligne."
+                                "Connectez Google dans Sync pour activer."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -310,9 +471,13 @@ fun AccountingExportDialog(
                         .padding(10.dp)
                 ) {
                     Text(
-                        text = "${activeRange.labelFr} · ${previewDataset.incomeEntries.size} recette(s), " +
-                            "${previewDataset.expenseEntries.size} dépense(s), " +
-                            "${previewDataset.payments.size} paiement(s), ${previewDataset.extras.size} extra(s)",
+                        text = buildString {
+                            append(activeRange.labelFr)
+                            if (options.hideNames) append(" · Sans noms (${options.grouping.labelFr})")
+                            append("\nMensualités : ${Formatters.money(previewDataset.totalMonthlyIncome, currency)}")
+                            append(" · Extras : ${Formatters.money(previewDataset.totalExtraIncome, currency)}")
+                            append(" · Dépenses : ${Formatters.money(previewDataset.totalExpense, currency)}")
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
@@ -322,7 +487,7 @@ fun AccountingExportDialog(
                 Button(
                     onClick = {
                         if (!criteria.hasAnySelected) {
-                            onShowMessage("Cochez au moins un élément à inclure dans le rapport.")
+                            onShowMessage("Cochez au moins une rubrique à inclure dans le rapport.")
                             return@Button
                         }
                         isGenerating = true
@@ -333,7 +498,8 @@ fun AccountingExportDialog(
                                     state = state,
                                     format = selectedFormat,
                                     dateRange = activeRange,
-                                    criteria = criteria
+                                    criteria = criteria,
+                                    options = options
                                 )
                             }
                             isGenerating = false
@@ -350,9 +516,7 @@ fun AccountingExportDialog(
                         }
                     },
                     enabled = !isGenerating && criteria.hasAnySelected,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("export_generate_button")
+                    modifier = Modifier.fillMaxWidth().testTag("export_generate_button")
                 ) {
                     if (isGenerating) {
                         CircularProgressIndicator(
@@ -460,7 +624,7 @@ fun AccountingExportDialog(
                 // Historique des rapports enregistrés
                 if (savedReports.isNotEmpty()) {
                     HorizontalDivider()
-                    SectionLabel("Rapports enregistrés (${savedReports.size})")
+                    ExportSectionLabel("Rapports enregistrés (${savedReports.size})")
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         savedReports.take(8).forEach { r ->
                             Row(
@@ -527,7 +691,6 @@ fun AccountingExportDialog(
                     }
                 }
 
-                // Fermer
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
@@ -585,7 +748,7 @@ fun AccountingExportDialog(
 }
 
 @Composable
-private fun SectionLabel(text: String) {
+private fun ExportSectionLabel(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
@@ -604,13 +767,10 @@ private fun CriteriaCheckRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 2.dp),
+            .padding(vertical = 1.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Checkbox(
-            checked = checked,
-            onCheckedChange = onCheckedChange
-        )
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,

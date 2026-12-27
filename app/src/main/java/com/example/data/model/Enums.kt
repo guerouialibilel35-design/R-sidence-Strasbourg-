@@ -97,6 +97,27 @@ enum class AccountingFilter(val labelFr: String) {
     DEPENSES("Dépenses")
 }
 
+enum class AccountingCategoryGroup(val labelFr: String, val shortLabelFr: String) {
+    MENSUALITES("Recettes mensualités", "Mensualités"),
+    EXTRAS("Recettes extras", "Extras"),
+    AUTRES_RECETTES("Autres recettes", "Autres"),
+    DEPENSES("Dépenses", "Dépenses");
+
+    companion object {
+        fun of(entry: LedgerEntryEntity): AccountingCategoryGroup {
+            return if (entry.type == LedgerType.DEPENSE.name) {
+                DEPENSES
+            } else {
+                when (entry.category) {
+                    LedgerCategory.COTISATION.name -> MENSUALITES
+                    LedgerCategory.COTISATION_EXTRA.name -> EXTRAS
+                    else -> AUTRES_RECETTES
+                }
+            }
+        }
+    }
+}
+
 enum class CurrencyOption(
     val symbol: String,
     val code: String,

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,9 +16,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Lock
@@ -41,7 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.model.AccountingFilter
+import com.example.data.model.AccountingCategoryGroup
 import com.example.data.model.LedgerCategory
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.LedgerType
@@ -62,7 +65,8 @@ import com.example.util.Formatters
 @Composable
 fun AccountingScreen(
     state: SyndicUiState,
-    onFilterChange: (AccountingFilter) -> Unit,
+    onToggleGroup: (AccountingCategoryGroup) -> Unit,
+    onSelectAllGroups: () -> Unit,
     onAddEntry: (LedgerType) -> Unit,
     onEditEntry: (LedgerEntryEntity) -> Unit,
     onDeleteEntry: (LedgerEntryEntity) -> Unit,
@@ -72,6 +76,8 @@ fun AccountingScreen(
     val currency = state.settings.currencySymbol
     val semantic = LocalSyndicColors.current
     val isAdmin = state.settings.userRole == UserRole.SYNDIC
+    val selectedGroups = state.selectedAccountingGroups
+    val allGroupsSelected = selectedGroups.size == AccountingCategoryGroup.entries.size
 
     Box(
         modifier = modifier
@@ -176,32 +182,70 @@ fun AccountingScreen(
                                 style = MonoAmountStyle.copy(fontSize = 30.sp),
                                 color = Color.White
                             )
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        "Total recettes",
+                                        "Recettes mensualités",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = Color.White.copy(alpha = 0.75f)
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        Formatters.money(state.totalIncomeAllTime, currency),
-                                        style = MonoAmountStyle.copy(fontSize = 15.sp),
+                                        Formatters.money(state.totalMonthlyIncomeAllTime, currency),
+                                        style = MonoAmountStyle.copy(fontSize = 14.sp),
                                         color = Color(0xFF9BF0D5)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Recettes extras",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        Formatters.money(state.totalExtraIncomeAllTime, currency),
+                                        style = MonoAmountStyle.copy(fontSize = 14.sp),
+                                        color = Color(0xFFFDE68A)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Autres recettes",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White.copy(alpha = 0.75f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        Formatters.money(state.totalOtherIncomeAllTime, currency),
+                                        style = MonoAmountStyle.copy(fontSize = 14.sp),
+                                        color = Color(0xFFC7E7FF)
                                     )
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         "Total dépenses",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = Color.White.copy(alpha = 0.75f)
+                                        color = Color.White.copy(alpha = 0.75f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         Formatters.money(state.totalExpenseAllTime, currency),
-                                        style = MonoAmountStyle.copy(fontSize = 15.sp),
+                                        style = MonoAmountStyle.copy(fontSize = 14.sp),
                                         color = Color(0xFFFFC1B8)
                                     )
                                 }
@@ -230,18 +274,53 @@ fun AccountingScreen(
                 }
             }
 
-            // Filtres Tout / Recettes / Dépenses
+            // Filtres multi-sélection (libre choix)
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AccountingFilter.entries.forEach { filter ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         FilterChip(
-                            selected = state.accountingFilter == filter,
-                            onClick = { onFilterChange(filter) },
-                            label = { Text(filter.labelFr) },
-                            modifier = Modifier.testTag("accounting_filter_${filter.name.lowercase()}")
+                            selected = allGroupsSelected,
+                            onClick = onSelectAllGroups,
+                            leadingIcon = if (allGroupsSelected) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            label = { Text("Tout") },
+                            modifier = Modifier.testTag("accounting_filter_tout")
+                        )
+                        AccountingCategoryGroup.entries.forEach { group ->
+                            val isSelected = group in selectedGroups
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { onToggleGroup(group) },
+                                leadingIcon = if (isSelected) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                label = { Text(group.shortLabelFr) },
+                                modifier = Modifier.testTag("accounting_filter_${group.name.lowercase()}")
+                            )
+                        }
+                    }
+                    if (!allGroupsSelected && selectedGroups.isNotEmpty()) {
+                        val selIncome = state.filteredLedgerEntries
+                            .filter { it.type == LedgerType.RECETTE.name }
+                            .sumOf { it.amount }
+                        val selExpense = state.filteredLedgerEntries
+                            .filter { it.type == LedgerType.DEPENSE.name }
+                            .sumOf { it.amount }
+                        val summaryText = buildString {
+                            append("Sélection : ${state.filteredLedgerEntries.size} écriture(s)")
+                            if (selIncome > 0.0) append(" · +${Formatters.money(selIncome, currency)}")
+                            if (selExpense > 0.0) append(" · −${Formatters.money(selExpense, currency)}")
+                        }
+                        Text(
+                            text = summaryText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -251,8 +330,12 @@ fun AccountingScreen(
                 item {
                     EmptyStateView(
                         icon = Icons.Rounded.ReceiptLong,
-                        title = "Aucune écriture",
-                        subtitle = "Ajoutez une recette ou une dépense avec le bouton + ci-dessous."
+                        title = if (selectedGroups.isEmpty()) "Aucune catégorie sélectionnée" else "Aucune écriture",
+                        subtitle = if (selectedGroups.isEmpty()) {
+                            "Sélectionnez au moins un filtre ci-dessus (Mensualités, Extras, Autres ou Dépenses)."
+                        } else {
+                            "Aucune écriture ne correspond à votre sélection."
+                        }
                     )
                 }
             } else {
@@ -302,27 +385,44 @@ fun AccountingScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                val group = AccountingCategoryGroup.of(entry)
                                 val attachCount = state.attachments.count {
                                     !it.isDeleted && it.ownerType == "LEDGER" && it.ownerSyncId == entry.syncId
                                 }
-                                if (entry.receiptRef.isNotBlank() || attachCount > 0) {
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (entry.receiptRef.isNotBlank()) {
-                                            CompactTag(
-                                                text = entry.receiptRef,
-                                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                monospace = true
-                                            )
-                                        }
-                                        if (attachCount > 0) {
-                                            CompactTag(
-                                                text = "📎 $attachCount",
-                                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                                                contentColor = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    val (badgeBg, badgeFg) = when (group) {
+                                        AccountingCategoryGroup.MENSUALITES ->
+                                            semantic.paidContainer to semantic.paid
+                                        AccountingCategoryGroup.EXTRAS ->
+                                            MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+                                        AccountingCategoryGroup.AUTRES_RECETTES ->
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f) to MaterialTheme.colorScheme.primary
+                                        AccountingCategoryGroup.DEPENSES ->
+                                            semantic.overdueContainer to semantic.overdue
+                                    }
+                                    CompactTag(
+                                        text = group.shortLabelFr,
+                                        containerColor = badgeBg,
+                                        contentColor = badgeFg
+                                    )
+                                    if (entry.receiptRef.isNotBlank()) {
+                                        CompactTag(
+                                            text = entry.receiptRef,
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            monospace = true
+                                        )
+                                    }
+                                    if (attachCount > 0) {
+                                        CompactTag(
+                                            text = "📎 $attachCount",
+                                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                            contentColor = MaterialTheme.colorScheme.primary
+                                        )
                                     }
                                 }
                             }
@@ -358,9 +458,9 @@ fun AccountingScreen(
         if (isAdmin) {
             FloatingActionButton(
                 onClick = {
-                    val defaultType = if (state.accountingFilter == AccountingFilter.RECETTES) {
-                        LedgerType.RECETTE
-                    } else LedgerType.DEPENSE
+                    val onlyIncomeSelected = selectedGroups.isNotEmpty() &&
+                        AccountingCategoryGroup.DEPENSES !in selectedGroups
+                    val defaultType = if (onlyIncomeSelected) LedgerType.RECETTE else LedgerType.DEPENSE
                     onAddEntry(defaultType)
                 },
                 containerColor = MaterialTheme.colorScheme.primary,

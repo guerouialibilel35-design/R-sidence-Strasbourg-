@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.Manifest
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Dashboard
@@ -43,8 +46,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -90,6 +95,7 @@ import com.example.util.MonthUtils
 import com.example.util.NotificationHelper
 
 private object Routes {
+    const val MAIN_TABS = "main_tabs"
     const val DASHBOARD = "dashboard"
     const val RESIDENTS = "residents"
     const val EXTRAS = "extras"
@@ -121,7 +127,9 @@ fun SyndicApp(viewModel: SyndicViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route ?: Routes.DASHBOARD
+    val currentRoute = navBackStackEntry?.destination?.route ?: Routes.MAIN_TABS
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { primaryTabs.size })
+    val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
 
@@ -194,13 +202,23 @@ fun SyndicApp(viewModel: SyndicViewModel) {
         )
     }
 
-    val showChrome = currentRoute in primaryTabs.map { it.route }
+    val showChrome = currentRoute == Routes.MAIN_TABS
+    val activeTabIndex = pagerState.currentPage
 
     fun navigateTab(route: String) {
-        navController.navigate(route) {
-            popUpTo(Routes.DASHBOARD) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
+        val targetIndex = primaryTabs.indexOfFirst { it.route == route }
+        if (targetIndex < 0) return
+        if (currentRoute != Routes.MAIN_TABS) {
+            navController.popBackStack(Routes.MAIN_TABS, inclusive = false)
+        }
+        coroutineScope.launch {
+            pagerState.animateScrollToPage(targetIndex)
+        }
+    }
+
+    BackHandler(enabled = currentRoute == Routes.MAIN_TABS && activeTabIndex != 0) {
+        coroutineScope.launch {
+            pagerState.animateScrollToPage(0)
         }
     }
 
@@ -216,8 +234,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                         windowInsets = WindowInsets.navigationBars,
                         containerColor = MaterialTheme.colorScheme.surface
                     ) {
-                        primaryTabs.forEach { tab ->
-                            val selected = currentRoute == tab.route
+                        primaryTabs.forEachIndexed { index, tab ->
+                            val selected = activeTabIndex == index
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { if (!selected) navigateTab(tab.route) },
@@ -249,8 +267,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                             .fillMaxHeight()
                             .windowInsetsPadding(WindowInsets.statusBars)
                     ) {
-                        primaryTabs.forEach { tab ->
-                            val selected = currentRoute == tab.route
+                        primaryTabs.forEachIndexed { index, tab ->
+                            val selected = activeTabIndex == index
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { if (!selected) navigateTab(tab.route) },
@@ -271,9 +289,17 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    NavHost(navController = navController, startDestination = Routes.DASHBOARD) {
-                        composable(Routes.DASHBOARD) {
-                            DashboardScreen(
+                    NavHost(navController = navController, startDestination = Routes.MAIN_TABS) {
+                        composable(Routes.MAIN_TABS) {
+                            HorizontalPager(
+                                state = pagerState,
+                                beyondViewportPageCount = 1,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("main_tabs_pager")
+                            ) { page ->
+                                when (primaryTabs[page].route) {
+                                    Routes.DASHBOARD -> DashboardScreen(
                                 state = state,
                                 onOpenResidents = { navigateTab(Routes.RESIDENTS) },
                                 onOpenExtras = { navigateTab(Routes.EXTRAS) },
@@ -303,10 +329,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                 },
                                 onToggleRole = ::requestRoleChange
                             )
-                        }
 
-                        composable(Routes.RESIDENTS) {
-                            ResidentsScreen(
+                                    Routes.RESIDENTS -> ResidentsScreen(
                                 state = state,
                                 onSearchChange = viewModel::setSearchQuery,
                                 onFilterChange = viewModel::setResidentFilter,
@@ -326,10 +350,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                     showAddEditResident = true
                                 }
                             )
-                        }
 
-                        composable(Routes.EXTRAS) {
-                            ExtraExpensesScreen(
+                                    Routes.EXTRAS -> ExtraExpensesScreen(
                                 state = state,
                                 onAddAssessment = {
                                     editingExtra = null
@@ -349,10 +371,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                 onToggleUrgency = { assessment, urgency -> viewModel.toggleExtraUrgency(assessment, urgency) },
                                 onDeleteAssessment = { deletingExtra = it }
                             )
-                        }
 
-                        composable(Routes.ACCOUNTING) {
-                            AccountingScreen(
+                                    Routes.ACCOUNTING -> AccountingScreen(
                                 state = state,
                                 onFilterChange = viewModel::setAccountingFilter,
                                 onAddEntry = { type -> showLedgerDialog = type to null },
@@ -360,10 +380,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                 onDeleteEntry = { deletingLedger = it },
                                 onOpenExport = { showAccountingExport = true }
                             )
-                        }
 
-                        composable(Routes.SYNC) {
-                            SyncScreen(
+                                    Routes.SYNC -> SyncScreen(
                                 state = state,
                                 onSelectTransport = { transport ->
                                     viewModel.selectSyncTransport(transport)
@@ -393,6 +411,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                 onRestoreCloudNow = viewModel::restoreFromCloudNow,
                                 onToggleAutoCloudBackup = viewModel::setAutoCloudBackupEnabled
                             )
+                                }
+                            }
                         }
 
                         composable(Routes.ARREARS) {

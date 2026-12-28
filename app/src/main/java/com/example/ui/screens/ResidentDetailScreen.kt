@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AddCard
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -45,6 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -80,6 +82,7 @@ import com.example.ui.theme.MonoAmountStyle
 import com.example.ui.theme.MonoBadgeStyle
 import com.example.util.Formatters
 import com.example.util.MonthUtils
+import com.example.util.TenantHistoryHelper
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -99,7 +102,8 @@ fun ResidentDetailScreen(
     onDeleteAttachment: (AttachmentEntity) -> Unit,
     onCall: () -> Unit,
     onSendSms: () -> Unit,
-    onSendNotification: () -> Unit
+    onSendNotification: () -> Unit,
+    onOpenTenantHistory: () -> Unit = {}
 ) {
     val semantic = LocalSyndicColors.current
     val r = summary.resident
@@ -400,6 +404,106 @@ fun ResidentDetailScreen(
                                 color = if (summary.totalArrears > 0.01) semantic.overdue else semantic.paid
                             )
                             Text("${summary.unpaidMonths.size} mois en retard", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+
+            // Chronologie des occupants / locataires sur l'année
+            item {
+                val timeline = TenantHistoryHelper.buildResidentYearTimeline(
+                    year = summary.selectedYear,
+                    resident = r,
+                    residentPayments = payments
+                )
+                SyndicCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Historique des occupants (${summary.selectedYear})",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            TextButton(
+                                onClick = onOpenTenantHistory,
+                                modifier = Modifier.testTag("detail_open_tenant_history_button")
+                            ) {
+                                Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Tout voir")
+                            }
+                        }
+                        if (timeline.isEmpty()) {
+                            Text(
+                                text = "Aucun paiement enregistré sur ${summary.selectedYear}. Les noms des occupants s'afficheront ici automatiquement.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            timeline.forEach { seg ->
+                                Surface(
+                                    color = if (seg.isFormerOccupant) semantic.partialContainer.copy(alpha = 0.65f)
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = seg.formatPeriodRange(),
+                                                    style = MonoBadgeStyle.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (seg.isFormerOccupant) semantic.partial else MaterialTheme.colorScheme.primary
+                                                )
+                                                if (seg.isFormerOccupant) {
+                                                    CompactTag(
+                                                        text = "Ancien occupant",
+                                                        containerColor = semantic.partialContainer,
+                                                        contentColor = semantic.partial
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = seg.payerName,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = Formatters.money(seg.totalPaid, currency),
+                                                style = MonoBadgeStyle.copy(fontWeight = FontWeight.Bold),
+                                                color = semantic.paid
+                                            )
+                                            Text(
+                                                text = "${seg.monthsCount} mois",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

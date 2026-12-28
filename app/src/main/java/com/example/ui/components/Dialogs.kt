@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -15,17 +16,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.AlertDialog
@@ -35,9 +41,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,7 +62,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.model.AttachmentEntity
 import com.example.data.model.ExtraAssessmentEntity
 import com.example.data.model.ExtraCategory
@@ -62,6 +72,7 @@ import com.example.data.model.ExtraUrgency
 import com.example.data.model.LedgerCategory
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.LedgerType
+import com.example.data.model.PaymentEntity
 import com.example.data.model.PaymentMethod
 import com.example.data.model.ResidentColorPalette
 import com.example.data.model.ResidentEntity
@@ -71,6 +82,9 @@ import com.example.data.model.occupantName
 import com.example.util.AttachmentStorage
 import com.example.util.Formatters
 import com.example.util.MonthUtils
+import com.example.util.TenantHistoryHelper
+import java.util.Locale
+import kotlin.math.roundToLong
 
 @Composable
 fun AddEditResidentDialog(
@@ -833,30 +847,96 @@ fun RecordPaymentDialog(
     initialMonthKey: String,
     suggestedAmount: Double,
     currency: String,
+    existingPayments: List<PaymentEntity> = emptyList(),
     onDismiss: () -> Unit,
-    onConfirm: (periodMonth: String, amount: Double, method: PaymentMethod, notes: String, payerName: String) -> Unit
+    onConfirm: (allocations: List<Pair<String, Double>>, method: PaymentMethod, notes: String, payerName: String) -> Unit
 ) {
     val currentMonth = MonthUtils.currentMonthKey()
-    val currentYear = MonthUtils.parseMonthKey(currentMonth).first
-    val monthOptions = remember(currentYear) {
-        (1..12).map { m -> String.format(java.util.Locale.US, "%04d-%02d", currentYear, m) }
+    var displayYear by remember(initialMonthKey) {
+        mutableStateOf(MonthUtils.parseMonthKey(initialMonthKey).first)
     }
-    var selectedMonth by remember { mutableStateOf(initialMonthKey) }
-    var amountText by remember {
-        mutableStateOf(
-            (if (suggestedAmount > 0) suggestedAmount else resident.monthlyFee)
-                .toString().removeSuffix(".0")
-        )
+    val paidByMonth = remember(existingPayments) {
+        existingPayments
+            .filter { !it.isDeleted }
+            .groupBy { it.periodMonth }
+            .mapValues { (_, list) -> list.sumOf { it.amountPaid } }
     }
+    fun remainingFor(mk: String): Double {
+        val alreadyPaid = paidByMonth[mk] ?: 0.0
+        val rem = resident.monthlyFee - alreadyPaid
+        return if (rem > 0.01) ((rem * 100.0).roundToLong() / 100.0) else 0.0
+    }
+    fun formatClean(value: Double): String {
+        val rounded = (value * 100.0).roundToLong() / 100.0
+        return if (rounded % 1.0 == 0.0) rounded.toLong().toString()
+        else String.format(Locale.US, "%.2f", rounded)
+    }
+
+    val monthOptions = remember(displayYear) {
+        (1..12).map { m -> String.format(Locale.US, "%04d-%02d", displayYear, m) }
+    }
+    val unpaidInYear = remember(monthOptions, paidByMonth, resident.monthlyFee, currentMonth) {
+        monthOptions.filter { mk -> mk <= currentMonth && remainingFor(mk) > 0.01 }
+    }
+
+    var selectedMonths by remember(initialMonthKey) {
+        mutableStateOf(setOf(initialMonthKey))
+    }
+    val sortedSelected = remember(selectedMonths) { selectedMonths.sorted() }
+
+    fun recomputeSuggestedTotal(months: Set<String>): Double {
+        if (months.isEmpty()) return 0.0
+        return months.sumOf { mk ->
+            val rem = remainingFor(mk)
+            if (rem > 0.01) rem else resident.monthlyFee
+        }
+    }
+
+    var amountText by remember(initialMonthKey) {
+        val initialAmt = if (suggestedAmount > 0.0) suggestedAmount else {
+            val rem = remainingFor(initialMonthKey)
+            if (rem > 0.01) rem else resident.monthlyFee
+        }
+        mutableStateOf(formatClean(initialAmt))
+    }
+
+    fun applySelection(newSet: Set<String>) {
+        val sanitized = newSet.ifEmpty { setOf(initialMonthKey) }
+        selectedMonths = sanitized
+        amountText = formatClean(recomputeSuggestedTotal(sanitized))
+    }
+
     var method by remember { mutableStateOf(PaymentMethod.ESPECES) }
     var payerName by remember(resident.syncId) { mutableStateOf(resident.occupantName()) }
     var notes by remember { mutableStateOf("") }
+
+    val totalAmount = amountText.toDoubleOrNull() ?: 0.0
+    val remainingMap = remember(sortedSelected, paidByMonth, resident.monthlyFee) {
+        sortedSelected.associateWith { mk ->
+            val rem = remainingFor(mk)
+            if (rem > 0.01) rem else resident.monthlyFee
+        }
+    }
+    val previewAllocations = remember(sortedSelected, totalAmount, remainingMap, resident.monthlyFee) {
+        TenantHistoryHelper.allocatePaymentAcrossMonths(
+            selectedMonths = sortedSelected,
+            totalAmount = totalAmount,
+            remainingByMonth = remainingMap,
+            defaultMonthlyFee = resident.monthlyFee
+        )
+    }
+    val otherYearSelected = remember(selectedMonths, displayYear) {
+        selectedMonths.filter { MonthUtils.parseMonthKey(it).first != displayYear }.sorted()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
-                Text("Encaisser une mensualité", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = if (sortedSelected.size > 1) "Encaisser ${sortedSelected.size} mensualités" else "Encaisser une mensualité",
+                    style = MaterialTheme.typography.titleLarge
+                )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = buildString {
@@ -873,21 +953,171 @@ fun RecordPaymentDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Mois concerné ($currentYear)", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Mois sélectionnés (${sortedSelected.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { displayYear -= 1 },
+                            modifier = Modifier.testTag("payment_prev_year")
+                        ) {
+                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Année précédente")
+                        }
+                        Text(
+                            text = displayYear.toString(),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                        IconButton(
+                            onClick = { displayYear += 1 },
+                            modifier = Modifier.testTag("payment_next_year")
+                        ) {
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = "Année suivante")
+                        }
+                    }
+                }
+
+                // Raccourcis de sélection multiple
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    monthOptions.forEach { mk ->
+                    if (unpaidInYear.isNotEmpty()) {
                         FilterChip(
-                            selected = selectedMonth == mk,
-                            onClick = { selectedMonth = mk },
-                            label = { Text(MonthUtils.formatMonthShort(mk)) }
+                            selected = unpaidInYear.all { it in selectedMonths } && selectedMonths.size == unpaidInYear.size,
+                            onClick = { applySelection(unpaidInYear.toSet()) },
+                            label = { Text("Impayés (${unpaidInYear.size})") },
+                            modifier = Modifier.testTag("select_unpaid_months_chip")
+                        )
+                    }
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            val anchor = sortedSelected.lastOrNull() ?: initialMonthKey
+                            val nextThree = (0..2).map { offset -> MonthUtils.offsetMonth(anchor, offset) }
+                            applySelection(selectedMonths + nextThree)
+                        },
+                        label = { Text("+3 mois") },
+                        modifier = Modifier.testTag("select_next_3_months_chip")
+                    )
+                    FilterChip(
+                        selected = monthOptions.all { it in selectedMonths },
+                        onClick = { applySelection(monthOptions.toSet()) },
+                        label = { Text("Année $displayYear") },
+                        modifier = Modifier.testTag("select_full_year_chip")
+                    )
+                    if (selectedMonths.size > 1) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { applySelection(setOf(initialMonthKey)) },
+                            label = { Text("1 seul") },
+                            modifier = Modifier.testTag("reset_single_month_chip")
                         )
                     }
                 }
+
+                // Grille 3x4 interactive pour sélection multiple rapide
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    monthOptions.chunked(3).forEach { rowMonths ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rowMonths.forEach { mk ->
+                                val isSelected = mk in selectedMonths
+                                val alreadyPaid = paidByMonth[mk] ?: 0.0
+                                val rem = remainingFor(mk)
+                                val isPaidFull = alreadyPaid >= resident.monthlyFee - 0.01 && resident.monthlyFee > 0
+                                val isPartial = alreadyPaid > 0.01 && !isPaidFull
+                                val bg = when {
+                                    isSelected -> MaterialTheme.colorScheme.primaryContainer
+                                    isPaidFull -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                                    isPartial -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                                }
+                                val fg = when {
+                                    isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    isPaidFull -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    isPartial -> MaterialTheme.colorScheme.onTertiaryContainer
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Surface(
+                                    onClick = {
+                                        val next = if (isSelected && selectedMonths.size > 1) {
+                                            selectedMonths - mk
+                                        } else {
+                                            selectedMonths + mk
+                                        }
+                                        applySelection(next)
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = bg,
+                                    border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("payment_month_cell_$mk")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            if (isSelected) {
+                                                Icon(
+                                                    Icons.Rounded.CheckCircle,
+                                                    contentDescription = "Sélectionné",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = MonthUtils.formatMonthShort(mk),
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
+                                                ),
+                                                color = fg,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        Text(
+                                            text = when {
+                                                isPaidFull -> "Payé"
+                                                isPartial -> "Reste ${formatClean(rem)}"
+                                                else -> formatClean(resident.monthlyFee)
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                            color = fg.copy(alpha = 0.85f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (otherYearSelected.isNotEmpty()) {
+                    Text(
+                        text = "Autres années sélectionnées : ${otherYearSelected.joinToString(", ") { "${MonthUtils.formatMonthShort(it)} ${MonthUtils.parseMonthKey(it).first}" }}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
                 OutlinedTextField(
                     value = payerName,
                     onValueChange = { payerName = it },
@@ -915,27 +1145,70 @@ fun RecordPaymentDialog(
                         )
                     }
                 }
+
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it.replace(',', '.') },
-                    label = { Text("Montant encaissé ($currency)") },
-                    supportingText = { Text("Mensualité normale : ${Formatters.money(resident.monthlyFee, currency)}") },
+                    label = {
+                        Text(
+                            if (sortedSelected.size > 1) "Montant total encaissé ($currency)"
+                            else "Montant encaissé ($currency)"
+                        )
+                    },
+                    supportingText = {
+                        val expectedTotal = recomputeSuggestedTotal(selectedMonths)
+                        Text(
+                            if (sortedSelected.size > 1) {
+                                "${sortedSelected.size} mois · Total dû estimé : ${Formatters.money(expectedTotal, currency)}"
+                            } else {
+                                "Mensualité normale : ${Formatters.money(resident.monthlyFee, currency)}"
+                            }
+                        )
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("payment_amount_input")
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = false,
-                        onClick = { amountText = resident.monthlyFee.toString().removeSuffix(".0") },
-                        label = { Text("Totalité") }
-                    )
-                    FilterChip(
-                        selected = false,
-                        onClick = { amountText = (resident.monthlyFee / 2.0).toString().removeSuffix(".0") },
-                        label = { Text("Moitié (50 %)") }
-                    )
+
+                if (sortedSelected.size == 1) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { amountText = formatClean(resident.monthlyFee) },
+                            label = { Text("Totalité") }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = { amountText = formatClean(resident.monthlyFee / 2.0) },
+                            label = { Text("Moitié (50 %)") }
+                        )
+                    }
+                } else if (previewAllocations.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Répartition (${previewAllocations.size} reçu(s) généré(s))",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = previewAllocations.joinToString(" · ") { (mk, amt) ->
+                                    "${MonthUtils.formatMonthShort(mk)} ${Formatters.money(amt, currency)}"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
+
                 Text("Mode de paiement", style = MaterialTheme.typography.labelLarge)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -956,15 +1229,20 @@ fun RecordPaymentDialog(
         },
         confirmButton = {
             Button(
+                enabled = previewAllocations.isNotEmpty(),
                 onClick = {
-                    val amount = amountText.toDoubleOrNull() ?: 0.0
-                    if (amount > 0.0) {
+                    if (previewAllocations.isNotEmpty()) {
                         val resolvedPayer = payerName.trim().ifBlank { resident.occupantName() }
-                        onConfirm(selectedMonth, amount, method, notes, resolvedPayer)
+                        onConfirm(previewAllocations, method, notes, resolvedPayer)
                     }
                 },
                 modifier = Modifier.testTag("confirm_payment_button")
-            ) { Text("Valider le reçu") }
+            ) {
+                Text(
+                    if (previewAllocations.size > 1) "Valider ${previewAllocations.size} reçus"
+                    else "Valider le reçu"
+                )
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
     )

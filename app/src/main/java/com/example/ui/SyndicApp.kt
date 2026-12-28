@@ -91,6 +91,7 @@ import com.example.ui.screens.ResidentDetailScreen
 import com.example.ui.screens.ResidentsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SyncScreen
+import com.example.ui.screens.TenantHistoryScreen
 import com.example.util.MonthUtils
 import com.example.util.NotificationHelper
 
@@ -103,6 +104,7 @@ private object Routes {
     const val SYNC = "sync"
     const val ARREARS = "arrears"
     const val SETTINGS = "settings"
+    const val TENANT_HISTORY = "tenant_history"
     const val RESIDENT_DETAIL = "resident_detail/{residentId}"
     fun residentDetail(id: String) = "resident_detail/$id"
 }
@@ -348,7 +350,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                 onAddResident = {
                                     editingResident = null
                                     showAddEditResident = true
-                                }
+                                },
+                                onOpenTenantHistory = { navController.navigate(Routes.TENANT_HISTORY) }
                             )
 
                                     Routes.EXTRAS -> ExtraExpensesScreen(
@@ -489,11 +492,23 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                     onDeleteAttachment = { viewModel.deleteAttachment(it) },
                                     onCall = { viewModel.callResident(context, summary.resident.phone) },
                                     onSendSms = { viewModel.openSmsReminder(context, summary) },
-                                    onSendNotification = { withNotifPermission { viewModel.sendReminderNotification(context, summary) } }
+                                    onSendNotification = { withNotifPermission { viewModel.sendReminderNotification(context, summary) } },
+                                    onOpenTenantHistory = { navController.navigate(Routes.TENANT_HISTORY) }
                                 )
                             } else {
                                 LaunchedEffect(residentId) { navController.popBackStack() }
                             }
+                        }
+
+                        composable(Routes.TENANT_HISTORY) {
+                            TenantHistoryScreen(
+                                state = state,
+                                onBack = { navController.popBackStack() },
+                                onOpenResidentDetail = { id -> navController.navigate(Routes.residentDetail(id)) },
+                                onRecordPaymentForMonth = { resident, mk, amt ->
+                                    paymentTarget = Triple(resident, mk, amt)
+                                }
+                            )
                         }
                     }
                 }
@@ -583,14 +598,18 @@ fun SyndicApp(viewModel: SyndicViewModel) {
     }
 
     paymentTarget?.let { (resident, monthKey, suggested) ->
+        val resExistingPayments = remember(state.payments, resident.syncId) {
+            state.payments.filter { it.residentSyncId == resident.syncId && !it.isDeleted }
+        }
         RecordPaymentDialog(
             resident = resident,
             initialMonthKey = monthKey,
             suggestedAmount = suggested,
             currency = state.settings.currencySymbol,
+            existingPayments = resExistingPayments,
             onDismiss = { paymentTarget = null },
-            onConfirm = { mk, amt, method, notes, payerName ->
-                viewModel.recordPayment(resident, mk, amt, method, notes, payerName)
+            onConfirm = { allocations, method, notes, payerName ->
+                viewModel.recordMultiplePayments(resident, allocations, method, notes, payerName)
                 paymentTarget = null
             }
         )

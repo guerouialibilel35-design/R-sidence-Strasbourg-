@@ -271,6 +271,36 @@ class SyndicRepository(private val database: SyndicDatabase) {
         return payment
     }
 
+    /** Enregistre plusieurs mensualités en une seule validation (un reçu distinct par mois). */
+    suspend fun recordMultiplePayments(
+        resident: ResidentEntity,
+        allocations: List<Pair<String, Double>>,
+        method: PaymentMethod,
+        collectedByRole: UserRole,
+        notes: String,
+        payerName: String = resident.occupantName()
+    ): List<PaymentEntity> {
+        val created = mutableListOf<PaymentEntity>()
+        val cleanNotes = notes.trim()
+        val multiTag = if (allocations.size > 1) "Paiement groupé (${allocations.size} mois)" else ""
+        val combinedNotes = listOf(multiTag, cleanNotes).filter { it.isNotBlank() }.joinToString(" · ")
+        for ((monthKey, amount) in allocations) {
+            if (amount <= 0.009) continue
+            created.add(
+                recordPayment(
+                    resident = resident,
+                    periodMonth = monthKey,
+                    amountPaid = amount,
+                    method = method,
+                    collectedByRole = collectedByRole,
+                    notes = combinedNotes,
+                    payerName = payerName
+                )
+            )
+        }
+        return created
+    }
+
     suspend fun deletePayment(payment: PaymentEntity, originRole: UserRole) {
         val now = System.currentTimeMillis()
         paymentDao.upsert(

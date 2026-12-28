@@ -219,4 +219,59 @@ class ExampleRobolectricTest {
     assertTrue("Excel must keep old tenant name for Jan", excel.contains("Ancien Locataire"))
     assertTrue("Excel must show new tenant name for Feb", excel.contains("Nouveau Locataire"))
   }
+
+  @Test
+  fun `multi month allocation and tenant calendar timeline work accurately`() {
+    val allocExact = com.example.util.TenantHistoryHelper.allocatePaymentAcrossMonths(
+      selectedMonths = listOf("2026-03", "2026-01", "2026-02"),
+      totalAmount = 250.0,
+      remainingByMonth = mapOf("2026-01" to 100.0, "2026-02" to 50.0, "2026-03" to 100.0),
+      defaultMonthlyFee = 100.0
+    )
+    assertTrue(allocExact == listOf("2026-01" to 100.0, "2026-02" to 50.0, "2026-03" to 100.0))
+
+    val allocPartial = com.example.util.TenantHistoryHelper.allocatePaymentAcrossMonths(
+      selectedMonths = listOf("2026-01", "2026-02", "2026-03"),
+      totalAmount = 140.0,
+      remainingByMonth = mapOf("2026-01" to 100.0, "2026-02" to 100.0, "2026-03" to 100.0),
+      defaultMonthlyFee = 100.0
+    )
+    assertTrue(allocPartial == listOf("2026-01" to 100.0, "2026-02" to 40.0))
+
+    val resident = com.example.data.model.ResidentEntity(
+      syncId = "r-hist", apartmentNumber = "B-102", building = "Bloc B", floor = 1,
+      fullName = "Karim Benali", tenantName = "Nadia Haddad", phone = "", email = "",
+      residentType = "LOCATAIRE", monthlyFee = 100.0, moveInDate = "2026-01-01", notes = ""
+    )
+    val payments = listOf(
+      com.example.data.model.PaymentEntity(
+        syncId = "p1", residentSyncId = "r-hist", periodMonth = "2026-01",
+        amountPaid = 100.0, expectedAmount = 100.0, paymentDate = 1000L,
+        method = "ESPECES", receiptRef = "R1", payerName = "Youssef Ali"
+      ),
+      com.example.data.model.PaymentEntity(
+        syncId = "p2", residentSyncId = "r-hist", periodMonth = "2026-02",
+        amountPaid = 100.0, expectedAmount = 100.0, paymentDate = 2000L,
+        method = "ESPECES", receiptRef = "R2", payerName = "Youssef Ali"
+      ),
+      com.example.data.model.PaymentEntity(
+        syncId = "p3", residentSyncId = "r-hist", periodMonth = "2026-03",
+        amountPaid = 100.0, expectedAmount = 100.0, paymentDate = 3000L,
+        method = "VIREMENT", receiptRef = "R3", payerName = "Nadia Haddad"
+      )
+    )
+    val cells = com.example.util.TenantHistoryHelper.buildApartmentYearCells(2026, resident, payments, "2026-06")
+    assertTrue(cells.size == 12)
+    assertTrue(cells[0].isFormerOccupant && !cells[0].isTenantChange)
+    assertTrue(!cells[1].isTenantChange)
+    assertTrue(cells[2].isTenantChange && !cells[2].isFormerOccupant)
+    assertTrue(com.example.util.TenantHistoryHelper.hasOccupantChangeInYear(cells))
+
+    val timeline = com.example.util.TenantHistoryHelper.buildResidentYearTimeline(2026, resident, payments)
+    assertTrue(timeline.size == 2)
+    assertTrue(timeline[0].payerName == "Youssef Ali" && timeline[0].monthsCount == 2 && timeline[0].isFormerOccupant)
+    assertTrue(timeline[1].payerName == "Nadia Haddad" && timeline[1].monthsCount == 1 && !timeline[1].isFormerOccupant)
+    assertTrue(com.example.util.TenantHistoryHelper.shortPayerLabel("Youssef Ali") == "Y. Ali")
+    assertTrue(com.example.util.TenantHistoryHelper.shortPayerLabel("Nadia") == "Nadia")
+  }
 }

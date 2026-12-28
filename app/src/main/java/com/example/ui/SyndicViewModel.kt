@@ -610,6 +610,39 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun recordMultiplePayments(
+        resident: ResidentEntity,
+        allocations: List<Pair<String, Double>>,
+        method: PaymentMethod,
+        notes: String,
+        payerName: String = resident.occupantName()
+    ) {
+        if (allocations.isEmpty()) return
+        viewModelScope.launch {
+            val role = uiState.value.settings.userRole
+            val currency = uiState.value.settings.currencySymbol
+            val payments = repository.recordMultiplePayments(
+                resident = resident,
+                allocations = allocations,
+                method = method,
+                collectedByRole = role,
+                notes = notes,
+                payerName = payerName
+            )
+            if (payments.isNotEmpty()) {
+                syncCoordinator.notifyLocalChange()
+                maybeAutoCloudBackup()
+                val total = payments.sumOf { it.amountPaid }
+                val message = if (payments.size == 1) {
+                    "Paiement enregistré · Reçu ${payments.first().receiptRef}"
+                } else {
+                    "${payments.size} mensualités enregistrées (${Formatters.money(total, currency)})"
+                }
+                _toastMessage.tryEmit(message)
+            }
+        }
+    }
+
     fun deletePayment(payment: PaymentEntity) {
         viewModelScope.launch {
             repository.deletePayment(payment, uiState.value.settings.userRole)

@@ -66,6 +66,8 @@ import com.example.data.model.PaymentMethod
 import com.example.data.model.ResidentColorPalette
 import com.example.data.model.ResidentEntity
 import com.example.data.model.ResidentType
+import com.example.data.model.hasTenant
+import com.example.data.model.occupantName
 import com.example.util.AttachmentStorage
 import com.example.util.Formatters
 import com.example.util.MonthUtils
@@ -832,7 +834,7 @@ fun RecordPaymentDialog(
     suggestedAmount: Double,
     currency: String,
     onDismiss: () -> Unit,
-    onConfirm: (periodMonth: String, amount: Double, method: PaymentMethod, notes: String) -> Unit
+    onConfirm: (periodMonth: String, amount: Double, method: PaymentMethod, notes: String, payerName: String) -> Unit
 ) {
     val currentMonth = MonthUtils.currentMonthKey()
     val currentYear = MonthUtils.parseMonthKey(currentMonth).first
@@ -847,6 +849,7 @@ fun RecordPaymentDialog(
         )
     }
     var method by remember { mutableStateOf(PaymentMethod.ESPECES) }
+    var payerName by remember(resident.syncId) { mutableStateOf(resident.occupantName()) }
     var notes by remember { mutableStateOf("") }
 
     AlertDialog(
@@ -856,7 +859,10 @@ fun RecordPaymentDialog(
                 Text("Encaisser une mensualité", style = MaterialTheme.typography.titleLarge)
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "${resident.apartmentNumber} · ${resident.fullName}",
+                    text = buildString {
+                        append("${resident.apartmentNumber} · ${resident.occupantName()}")
+                        if (resident.hasTenant()) append(" (Prop. : ${resident.fullName})")
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -879,6 +885,33 @@ fun RecordPaymentDialog(
                             selected = selectedMonth == mk,
                             onClick = { selectedMonth = mk },
                             label = { Text(MonthUtils.formatMonthShort(mk)) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = payerName,
+                    onValueChange = { payerName = it },
+                    label = { Text("Payé par (nom conservé dans l'historique)") },
+                    supportingText = {
+                        Text("Ce nom restera figé même si le locataire change plus tard.")
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("payment_payer_name_input")
+                )
+                if (resident.hasTenant()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = payerName.trim().equals(resident.tenantName.trim(), ignoreCase = true),
+                            onClick = { payerName = resident.tenantName.trim() },
+                            label = { Text("Locataire : ${resident.tenantName.trim()}") }
+                        )
+                        FilterChip(
+                            selected = payerName.trim().equals(resident.fullName.trim(), ignoreCase = true),
+                            onClick = { payerName = resident.fullName.trim() },
+                            label = { Text("Propriétaire : ${resident.fullName.trim()}") }
                         )
                     }
                 }
@@ -925,7 +958,10 @@ fun RecordPaymentDialog(
             Button(
                 onClick = {
                     val amount = amountText.toDoubleOrNull() ?: 0.0
-                    if (amount > 0.0) onConfirm(selectedMonth, amount, method, notes)
+                    if (amount > 0.0) {
+                        val resolvedPayer = payerName.trim().ifBlank { resident.occupantName() }
+                        onConfirm(selectedMonth, amount, method, notes, resolvedPayer)
+                    }
                 },
                 modifier = Modifier.testTag("confirm_payment_button")
             ) { Text("Valider le reçu") }

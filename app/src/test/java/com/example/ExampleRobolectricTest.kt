@@ -2,6 +2,8 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.model.hasTenant
+import com.example.data.model.occupantName
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -165,5 +167,56 @@ class ExampleRobolectricTest {
 
     com.example.util.AccountingReportExporter.deleteSavedReport(context, csvReport)
     com.example.util.AccountingReportExporter.deleteSavedReport(context, excelReport)
+  }
+
+  @Test
+  fun `occupant name and historical payer snapshot survive tenant change`() {
+    val now = 1_767_225_600_000L
+    val owner = com.example.data.model.ResidentEntity(
+      syncId = "r-occ", apartmentNumber = "A-204", building = "Bloc A", floor = 2,
+      fullName = "Karim Benali", tenantName = "", phone = "", email = "",
+      residentType = "PROPRIETAIRE", monthlyFee = 100.0, moveInDate = "2025-01-01", notes = ""
+    )
+    assertTrue(owner.occupantName() == "Karim Benali" && !owner.hasTenant())
+
+    val withOldTenant = owner.copy(tenantName = "Ancien Locataire")
+    assertTrue(withOldTenant.occupantName() == "Ancien Locataire" && withOldTenant.hasTenant())
+
+    val janPayment = com.example.data.model.PaymentEntity(
+      syncId = "p-jan", residentSyncId = "r-occ", periodMonth = "2026-01",
+      amountPaid = 100.0, expectedAmount = 100.0, paymentDate = now,
+      method = "ESPECES", receiptRef = "REC-JAN", collectedByRole = "GARDIEN",
+      payerName = "Ancien Locataire"
+    )
+    // Nouveau locataire arrive en février
+    val withNewTenant = owner.copy(tenantName = "Nouveau Locataire")
+    val febPayment = com.example.data.model.PaymentEntity(
+      syncId = "p-feb", residentSyncId = "r-occ", periodMonth = "2026-02",
+      amountPaid = 100.0, expectedAmount = 100.0, paymentDate = now + 86_400_000L * 30,
+      method = "ESPECES", receiptRef = "REC-FEB", collectedByRole = "GARDIEN",
+      payerName = "Nouveau Locataire"
+    )
+    val state = com.example.ui.SyndicUiState(
+      settings = com.example.data.local.AppSettings(residenceName = "Residence Strasbourg", currencySymbol = "€"),
+      residents = listOf(withNewTenant),
+      payments = listOf(janPayment, febPayment)
+    )
+    val range = com.example.util.AccountingReportExporter.computeDateRange(
+      preset = com.example.util.ReportPeriodPreset.CUSTOM,
+      customStartMs = now - 86_400_000L,
+      customEndMs = now + 86_400_000L * 40
+    )
+    val criteria = com.example.util.ReportCriteria(
+      includeSummary = false, includeMonthlyIncome = false, includeExtraIncome = false,
+      includeOtherIncome = false, includeExpenses = false, includeExtras = false,
+      includePayments = true, includeArrears = false
+    )
+    val dataset = com.example.util.AccountingReportExporter.buildDataset(state, range, criteria, com.example.util.ReportOptions(), now)
+    val csv = com.example.util.AccountingReportExporter.buildCsv(dataset)
+    val excel = com.example.util.AccountingReportExporter.buildExcelXml(dataset)
+    assertTrue("CSV must keep old tenant name for Jan", csv.contains("Ancien Locataire"))
+    assertTrue("CSV must show new tenant name for Feb", csv.contains("Nouveau Locataire"))
+    assertTrue("Excel must keep old tenant name for Jan", excel.contains("Ancien Locataire"))
+    assertTrue("Excel must show new tenant name for Feb", excel.contains("Nouveau Locataire"))
   }
 }

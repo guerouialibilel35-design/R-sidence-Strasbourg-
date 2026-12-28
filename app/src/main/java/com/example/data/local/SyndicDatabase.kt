@@ -22,6 +22,7 @@ import com.example.data.model.ResidentEntity
 import com.example.data.model.ResidentType
 import com.example.data.model.SyncLogEntity
 import com.example.data.model.UserRole
+import com.example.data.model.occupantName
 import com.example.util.MonthUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -38,7 +39,7 @@ import java.util.Calendar
         ReminderLogEntity::class,
         SyncLogEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class SyndicDatabase : RoomDatabase() {
@@ -128,13 +129,28 @@ abstract class SyndicDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE payments ADD COLUMN payerName TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    UPDATE payments SET payerName = COALESCE(
+                        (SELECT CASE WHEN TRIM(tenantName) != '' THEN TRIM(tenantName) ELSE fullName END
+                         FROM residents WHERE residents.syncId = payments.residentSyncId),
+                        ''
+                    ) WHERE payerName = ''
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): SyndicDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     SyndicDatabase::class.java,
                     "syndicpro_offline.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
@@ -286,6 +302,7 @@ object SeedDataProvider {
                                 receiptRef = receipt,
                                 collectedByRole = collector,
                                 notes = if (isPartial) "Acompte versé, solde attendu." else "",
+                                payerName = res.occupantName(),
                                 updatedAt = pDate,
                                 originDevice = collector,
                                 isPendingSync = isPending
@@ -297,7 +314,7 @@ object SeedDataProvider {
                                     syncId = "led-$pId",
                                     type = LedgerType.RECETTE.name,
                                     category = LedgerCategory.COTISATION.name,
-                                    title = "Cotisation ${res.apartmentNumber} · ${res.fullName}",
+                                    title = "Cotisation ${res.apartmentNumber} · ${res.occupantName()}",
                                     description = "Mensualité ${MonthUtils.formatMonthLabel(monthKey)}",
                                     amount = paidAmount,
                                     entryDate = pDate,

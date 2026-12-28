@@ -29,6 +29,12 @@ data class ResidentEntity(
     val isPendingSync: Boolean = true
 )
 
+/** Indique si l'appartement a un locataire renseigné distinct du propriétaire. */
+fun ResidentEntity.hasTenant(): Boolean = tenantName.isNotBlank()
+
+/** Nom de l'occupant actuel affiché en priorité (locataire si présent, sinon propriétaire). */
+fun ResidentEntity.occupantName(): String = tenantName.trim().ifBlank { fullName }
+
 @Entity(
     tableName = "payments",
     indices = [
@@ -47,6 +53,8 @@ data class PaymentEntity(
     val receiptRef: String,
     val collectedByRole: String = UserRole.SYNDIC.name,
     val notes: String = "",
+    /** Nom figé de la personne ayant réellement payé ce mois (préserve l'historique lors d'un changement de locataire). */
+    val payerName: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
     val isDeleted: Boolean = false,
     val originDevice: String = "SYNDIC",

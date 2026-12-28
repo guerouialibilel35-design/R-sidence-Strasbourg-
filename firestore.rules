@@ -75,6 +75,7 @@ service cloud.firestore {
         isValidOptionalString(data, 'receiptRef', 80) &&
         isValidOptionalString(data, 'collectedByRole', 40) &&
         isValidOptionalString(data, 'notes', 1000) &&
+        isValidOptionalString(data, 'payerName', 160) &&
         data.deleted is bool &&
         isValidOptionalString(data, 'originDevice', 40) &&
         data.localUpdatedAt is int &&
@@ -188,13 +189,13 @@ service cloud.firestore {
         allow list: if isOwner(userId);
         allow create: if isOwner(userId) && isValidId(paymentId) &&
           incoming().keys().hasAll(['userId', 'residentSyncId', 'periodMonth', 'amountPaid', 'expectedAmount', 'deleted', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'residentSyncId', 'periodMonth', 'amountPaid', 'expectedAmount', 'paymentDate', 'method', 'receiptRef', 'collectedByRole', 'notes', 'deleted', 'originDevice', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'residentSyncId', 'periodMonth', 'amountPaid', 'expectedAmount', 'paymentDate', 'method', 'receiptRef', 'collectedByRole', 'notes', 'payerName', 'deleted', 'originDevice', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
           isValidPayment(incoming(), userId);
         allow update: if isOwner(userId) && isValidId(paymentId) &&
           isValidPayment(incoming(), userId) &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['residentSyncId', 'periodMonth', 'amountPaid', 'expectedAmount', 'paymentDate', 'method', 'receiptRef', 'collectedByRole', 'notes', 'deleted', 'originDevice', 'localUpdatedAt', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['residentSyncId', 'periodMonth', 'amountPaid', 'expectedAmount', 'paymentDate', 'method', 'receiptRef', 'collectedByRole', 'notes', 'payerName', 'deleted', 'originDevice', 'localUpdatedAt', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(paymentId);
       }
 

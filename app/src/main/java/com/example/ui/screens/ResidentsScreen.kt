@@ -49,6 +49,8 @@ import com.example.data.model.MonthStatus
 import com.example.data.model.ResidentEntity
 import com.example.data.model.ResidentFilter
 import com.example.data.model.ResidentType
+import com.example.data.model.hasTenant
+import com.example.data.model.occupantName
 import com.example.data.repository.ResidentMonthSummary
 import com.example.ui.SyndicUiState
 import com.example.ui.components.AnnualYearProgressStrip
@@ -284,17 +286,17 @@ private fun ResidentRowCard(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = r.fullName,
+                            text = r.occupantName(),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (r.tenantName.isNotBlank()) {
+                        if (r.hasTenant()) {
                             Text(
-                                text = "Locataire : ${r.tenantName}",
+                                text = "Propriétaire : ${r.fullName}",
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.primary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

@@ -30,6 +30,7 @@ import com.example.data.model.ResidentType
 import com.example.data.model.SyncLogEntity
 import com.example.data.model.SyncTransport
 import com.example.data.model.UserRole
+import com.example.data.model.occupantName
 import com.example.data.repository.CategoryBreakdown
 import com.example.data.repository.ExtraAssessmentSummary
 import com.example.data.repository.ExtraParticipantSummary
@@ -597,11 +598,12 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         periodMonth: String,
         amountPaid: Double,
         method: PaymentMethod,
-        notes: String
+        notes: String,
+        payerName: String = resident.occupantName()
     ) {
         viewModelScope.launch {
             val role = uiState.value.settings.userRole
-            val payment = repository.recordPayment(resident, periodMonth, amountPaid, method, role, notes)
+            val payment = repository.recordPayment(resident, periodMonth, amountPaid, method, role, notes, payerName)
             syncCoordinator.notifyLocalChange()
             maybeAutoCloudBackup()
             _toastMessage.tryEmit("Paiement enregistré · Reçu ${payment.receiptRef}")

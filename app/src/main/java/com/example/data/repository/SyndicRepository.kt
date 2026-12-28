@@ -18,6 +18,7 @@ import com.example.data.model.ResidentEntity
 import com.example.data.model.ResidentType
 import com.example.data.model.SyncLogEntity
 import com.example.data.model.UserRole
+import com.example.data.model.occupantName
 import com.example.util.Formatters
 import com.example.util.MonthUtils
 import kotlinx.coroutines.flow.Flow
@@ -219,11 +220,13 @@ class SyndicRepository(private val database: SyndicDatabase) {
         amountPaid: Double,
         method: PaymentMethod,
         collectedByRole: UserRole,
-        notes: String
+        notes: String,
+        payerName: String = resident.occupantName()
     ): PaymentEntity {
         val now = System.currentTimeMillis()
         val paymentId = UUID.randomUUID().toString()
         val receipt = Formatters.buildReceiptRef(periodMonth, resident.apartmentNumber)
+        val resolvedPayer = payerName.trim().ifBlank { resident.occupantName() }
         val payment = PaymentEntity(
             syncId = paymentId,
             residentSyncId = resident.syncId,
@@ -235,6 +238,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
             receiptRef = receipt,
             collectedByRole = collectedByRole.name,
             notes = notes.trim(),
+            payerName = resolvedPayer,
             updatedAt = now,
             isDeleted = false,
             originDevice = collectedByRole.name,
@@ -247,7 +251,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
                 syncId = "led-$paymentId",
                 type = LedgerType.RECETTE.name,
                 category = LedgerCategory.COTISATION.name,
-                title = "Cotisation ${resident.apartmentNumber} · ${resident.fullName}",
+                title = "Cotisation ${resident.apartmentNumber} · $resolvedPayer",
                 description = buildString {
                     append("Mensualité ${MonthUtils.formatMonthLabel(periodMonth)}")
                     if (notes.isNotBlank()) append(" — ${notes.trim()}")

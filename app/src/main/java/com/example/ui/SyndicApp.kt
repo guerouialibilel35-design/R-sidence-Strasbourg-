@@ -589,8 +589,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
             suggestedAmount = suggested,
             currency = state.settings.currencySymbol,
             onDismiss = { paymentTarget = null },
-            onConfirm = { mk, amt, method, notes ->
-                viewModel.recordPayment(resident, mk, amt, method, notes)
+            onConfirm = { mk, amt, method, notes, payerName ->
+                viewModel.recordPayment(resident, mk, amt, method, notes, payerName)
                 paymentTarget = null
             }
         )

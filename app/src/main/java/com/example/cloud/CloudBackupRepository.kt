@@ -152,6 +152,7 @@ class CloudBackupRepository(
                     "receiptRef" to p.receiptRef.take(80),
                     "collectedByRole" to p.collectedByRole.take(40),
                     "notes" to p.notes.take(1000),
+                    "payerName" to p.payerName.take(160),
                     "deleted" to p.isDeleted,
                     "originDevice" to p.originDevice.take(40),
                     "localUpdatedAt" to p.updatedAt
@@ -382,6 +383,7 @@ class CloudBackupRepository(
                     receiptRef = data["receiptRef"] as? String ?: "",
                     collectedByRole = data["collectedByRole"] as? String ?: "SYNDIC",
                     notes = data["notes"] as? String ?: "",
+                    payerName = data["payerName"] as? String ?: "",
                     updatedAt = (data["localUpdatedAt"] as? Number)?.toLong() ?: 0L,
                     isDeleted = data["deleted"] as? Boolean ?: false,
                     originDevice = data["originDevice"] as? String ?: "SYNDIC",

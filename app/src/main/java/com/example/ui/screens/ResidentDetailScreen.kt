@@ -65,6 +65,8 @@ import com.example.data.model.PaymentMethod
 import com.example.data.model.ResidentColorPalette
 import com.example.data.model.ResidentType
 import com.example.data.model.UserRole
+import com.example.data.model.hasTenant
+import com.example.data.model.occupantName
 import com.example.data.repository.ResidentMonthSummary
 import com.example.ui.components.AnnualYearProgressStrip
 import com.example.ui.components.AttachmentThumbnailStrip
@@ -163,14 +165,14 @@ fun ResidentDetailScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = Formatters.initials(r.fullName),
+                                    text = Formatters.initials(r.occupantName()),
                                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                                     color = Color.White
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = r.fullName,
+                                    text = r.occupantName(),
                                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -201,13 +203,13 @@ fun ResidentDetailScreen(
                             }
                         }
 
-                        if (r.tenantName.isNotBlank() || r.phone.isNotBlank() || r.email.isNotBlank() || r.notes.isNotBlank()) {
+                        if (r.hasTenant() || r.phone.isNotBlank() || r.email.isNotBlank() || r.notes.isNotBlank()) {
                             Spacer(modifier = Modifier.height(14.dp))
-                            if (r.tenantName.isNotBlank()) {
+                            if (r.hasTenant()) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Icon(Icons.Rounded.Person, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                                     Text(
-                                        text = "Locataire : ${r.tenantName}",
+                                        text = "Propriétaire : ${r.fullName}",
                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = MaterialTheme.colorScheme.primary
                                     )
@@ -411,7 +413,12 @@ fun ResidentDetailScreen(
                     fullYearMonths.chunked(3).forEach { rowMonths ->
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             rowMonths.forEach { mk ->
-                                val paid = payments.filter { it.periodMonth == mk }.sumOf { it.amountPaid }
+                                val monthPayments = payments.filter { it.periodMonth == mk }
+                                val paid = monthPayments.sumOf { it.amountPaid }
+                                val payersText = monthPayments
+                                    .map { it.payerName.trim().ifBlank { r.occupantName() } }
+                                    .distinct()
+                                    .joinToString(", ")
                                 val isFuture = mk > currentMonth
                                 val status = when {
                                     paid >= r.monthlyFee - 0.01 && r.monthlyFee > 0 -> MonthStatus.PAYE
@@ -455,6 +462,16 @@ fun ResidentDetailScreen(
                                             color = fg,
                                             maxLines = 1
                                         )
+                                        if (paid > 0.01 && payersText.isNotBlank()) {
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = payersText,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Medium),
+                                                color = fg.copy(alpha = 0.88f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -479,6 +496,10 @@ fun ResidentDetailScreen(
                 }
             } else {
                 items(payments, key = { it.syncId }) { payment ->
+                    val payerDisplay = payment.payerName.trim().ifBlank { r.occupantName() }
+                    val isFormerOccupant = payment.payerName.isNotBlank() &&
+                        !payerDisplay.equals(r.occupantName().trim(), ignoreCase = true) &&
+                        !payerDisplay.equals(r.fullName.trim(), ignoreCase = true)
                     SyndicCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
@@ -493,6 +514,13 @@ fun ResidentDetailScreen(
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                                 )
                                 Text(
+                                    text = "Payé par : $payerDisplay",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isFormerOccupant) semantic.partial else MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
                                     text = "${PaymentMethod.fromName(payment.method).labelFr} · ${Formatters.dateShort(payment.paymentDate)} · ${UserRole.fromName(payment.collectedByRole).shortLabel}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -505,6 +533,13 @@ fun ResidentDetailScreen(
                                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                         monospace = true
                                     )
+                                    if (isFormerOccupant) {
+                                        CompactTag(
+                                            text = "Ancien occupant",
+                                            containerColor = semantic.partialContainer,
+                                            contentColor = semantic.partial
+                                        )
+                                    }
                                     if (payment.isPendingSync) {
                                         CompactTag(
                                             text = "En att. sync",

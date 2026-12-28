@@ -21,6 +21,7 @@ import com.example.data.model.LedgerType
 import com.example.data.model.PaymentEntity
 import com.example.data.model.PaymentMethod
 import com.example.data.model.ResidentEntity
+import com.example.data.model.occupantName
 import com.example.data.repository.ExtraAssessmentSummary
 import com.example.data.repository.ResidentMonthSummary
 import com.example.ui.SyndicUiState
@@ -658,7 +659,7 @@ object AccountingReportExporter {
                         add(displayDateFmt.format(Date(p.paymentDate)))
                         add(res?.apartmentNumber ?: "—")
                         add(res?.building ?: "—")
-                        add(res?.fullName ?: "Voisin supprimé")
+                        add(p.payerName.trim().ifBlank { res?.occupantName() ?: "Voisin supprimé" })
                         add(p.periodMonth)
                         add(PaymentMethod.fromName(p.method).labelFr)
                         if (opt.includeReceiptRefs) add(p.receiptRef)
@@ -704,7 +705,7 @@ object AccountingReportExporter {
                     row(
                         s.resident.apartmentNumber,
                         s.resident.building,
-                        s.resident.fullName,
+                        s.resident.occupantName(),
                         s.resident.phone,
                         s.unpaidMonths.joinToString(", ") { MonthUtils.formatMonthShort(it) },
                         csvNumberFmt.format(s.totalArrears)
@@ -963,7 +964,7 @@ object AccountingReportExporter {
                     val r = buildString {
                         append(textCell(displayDateFmt.format(Date(p.paymentDate))))
                         append(textCell(res?.apartmentNumber ?: "—"))
-                        append(textCell(res?.fullName ?: "Voisin supprimé"))
+                        append(textCell(p.payerName.trim().ifBlank { res?.occupantName() ?: "Voisin supprimé" }))
                         append(textCell(p.periodMonth))
                         append(textCell(PaymentMethod.fromName(p.method).labelFr))
                         if (opt.includeReceiptRefs) append(textCell(p.receiptRef))
@@ -1020,7 +1021,7 @@ object AccountingReportExporter {
                     row(
                         textCell(s.resident.apartmentNumber) +
                             textCell(s.resident.building) +
-                            textCell(s.resident.fullName) +
+                            textCell(s.resident.occupantName()) +
                             textCell(s.resident.phone) +
                             textCell(s.unpaidMonths.joinToString(", ") { MonthUtils.formatMonthShort(it) }) +
                             numCell(s.totalArrears)
@@ -1427,7 +1428,7 @@ object AccountingReportExporter {
                                     displayDateFmt.format(Date(p.paymentDate)),
                                     res?.apartmentNumber ?: "—",
                                     res?.building ?: "—",
-                                    res?.fullName ?: "Supprimé",
+                                    p.payerName.trim().ifBlank { res?.occupantName() ?: "Supprimé" },
                                     p.periodMonth,
                                     PaymentMethod.fromName(p.method).labelFr,
                                     money(p.amountPaid)
@@ -1495,7 +1496,7 @@ object AccountingReportExporter {
                                 listOf(
                                     s.resident.apartmentNumber,
                                     s.resident.building,
-                                    s.resident.fullName,
+                                    s.resident.occupantName(),
                                     s.unpaidMonths.joinToString(", ") { MonthUtils.formatMonthShort(it) },
                                     money(s.totalArrears)
                                 ),

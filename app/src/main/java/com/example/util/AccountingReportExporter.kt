@@ -4,8 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
@@ -58,6 +62,18 @@ enum class ReportDetailMode(val labelFr: String, val descriptionFr: String) {
     SUMMARY_BY_GROUP("Sans noms (synthèse)", "Masque les noms : totaux par bloc, catégorie ou mois")
 }
 
+enum class ReportPaymentsDisplayMode(val labelFr: String, val descriptionFr: String) {
+    INDIVIDUAL("Ligne par paiement", "Chaque reçu affiché sur une ligne séparée"),
+    GROUPED_BY_PAYER("Regroupé (mois à côté)", "1 ligne par locataire/appt avec les mois regroupés (ex: Janv.–Mars 2026)")
+}
+
+enum class ReportChartType(val labelFr: String) {
+    MONTHLY_BARS("Diagramme mensuel"),
+    CASHFLOW_CURVE("Courbe évolution"),
+    INCOME_DONUT("Camembert recettes"),
+    EXPENSE_BARS("Barres dépenses")
+}
+
 enum class ReportGrouping(val labelFr: String) {
     TOTAL("Totalités"),
     BY_BLOCK("Par bloc"),
@@ -106,17 +122,25 @@ data class ReportCriteria(
 
 data class ReportOptions(
     val detailMode: ReportDetailMode = ReportDetailMode.DETAILED,
+    val paymentsDisplayMode: ReportPaymentsDisplayMode = ReportPaymentsDisplayMode.GROUPED_BY_PAYER,
     val grouping: ReportGrouping = ReportGrouping.BY_BLOCK,
     val orientation: ReportOrientation = ReportOrientation.PORTRAIT,
     val theme: ReportTheme = ReportTheme.EMERALD,
     val includeBlockBreakdown: Boolean = true,
     val includePdfCharts: Boolean = true,
+    val selectedCharts: Set<ReportChartType> = setOf(
+        ReportChartType.MONTHLY_BARS,
+        ReportChartType.INCOME_DONUT,
+        ReportChartType.EXPENSE_BARS
+    ),
     val includeReceiptRefs: Boolean = true,
     val includeNotes: Boolean = false,
     val includeSignatures: Boolean = false,
     val customSubtitle: String = ""
 ) {
     val hideNames: Boolean get() = detailMode == ReportDetailMode.SUMMARY_BY_GROUP
+    val groupPaymentsByPayer: Boolean get() = !hideNames && paymentsDisplayMode == ReportPaymentsDisplayMode.GROUPED_BY_PAYER
+    val activeCharts: Set<ReportChartType> get() = if (includePdfCharts) selectedCharts else emptySet()
 }
 
 data class ReportDateRange(
@@ -154,6 +178,29 @@ data class GroupedFinancialRow(
     val amount: Double
 )
 
+data class GroupedPayerPaymentRow(
+    val apartmentNumber: String,
+    val building: String,
+    val payerName: String,
+    val monthsLabel: String,
+    val monthsCount: Int,
+    val methodsLabel: String,
+    val receiptRefsLabel: String,
+    val totalAmount: Double
+)
+
+data class MonthlyReportPoint(
+    val monthKey: String,
+    val shortLabel: String,
+    val monthlyIncome: Double,
+    val extraIncome: Double,
+    val otherIncome: Double,
+    val totalIncome: Double,
+    val totalExpense: Double,
+    val net: Double,
+    val cumulativeNet: Double
+)
+
 data class ReportDataset(
     val residenceName: String,
     val residenceAddress: String,
@@ -169,6 +216,7 @@ data class ReportDataset(
     val otherIncomeEntries: List<LedgerEntryEntity>,
     val expenseEntries: List<LedgerEntryEntity>,
     val payments: List<Pair<PaymentEntity, ResidentEntity?>>,
+    val groupedByPayerPayments: List<GroupedPayerPaymentRow>,
     val extras: List<ExtraAssessmentSummary>,
     val arrears: List<ResidentMonthSummary>,
     val totalMonthlyIncome: Double,
@@ -181,6 +229,7 @@ data class ReportDataset(
     val totalExtrasCollected: Double,
     val totalExtrasTarget: Double,
     val totalArrearsAmount: Double,
+    val monthlySeries: List<MonthlyReportPoint>,
     val expenseByCategory: List<Pair<LedgerCategory, Double>>,
     val blockSummaries: List<BlockFinancialSummary>,
     val groupedMonthlyRows: List<GroupedFinancialRow>,
@@ -452,6 +501,35 @@ object AccountingReportExporter {
                 .sortedBy { it.label }
         }
 
+        val groupedByPayerPayments = payments
+            .groupBy { (p, res) ->
+                val payer = p.payerName.trim().ifBlank { res?.occupantName() ?: "Voisin supprimé" }
+                Triple(
+                    res?.building?.trim().orEmpty(),
+                    res?.apartmentNumber?.trim().orEmpty(),
+                    payer
+                )
+            }
+            .map { (key, list) ->
+                val (bld, apt, payer) = key
+                val monthKeys = list.map { it.first.periodMonth }.distinct().sorted()
+                val methods = list.map { PaymentMethod.fromName(it.first.method).labelFr }.distinct().joinToString(", ")
+                val refs = list.map { it.first.receiptRef }.filter { it.isNotBlank() }.distinct().joinToString(", ")
+                GroupedPayerPaymentRow(
+                    apartmentNumber = apt.ifBlank { "—" },
+                    building = bld.ifBlank { "—" },
+                    payerName = payer,
+                    monthsLabel = formatCompactMonths(monthKeys),
+                    monthsCount = monthKeys.size,
+                    methodsLabel = methods,
+                    receiptRefsLabel = refs,
+                    totalAmount = list.sumOf { it.first.amountPaid }
+                )
+            }
+            .sortedWith(compareBy({ it.building }, { it.apartmentNumber }, { it.payerName.lowercase(frLocale) }))
+
+        val monthlySeries = buildMonthlySeries(allMonthly, allExtrasInc, allOtherInc, allExpenses)
+
         return ReportDataset(
             residenceName = state.settings.residenceName.ifBlank { "Residence Strasbourg" },
             residenceAddress = state.settings.residenceAddress,
@@ -467,6 +545,7 @@ object AccountingReportExporter {
             otherIncomeEntries = allOtherInc,
             expenseEntries = allExpenses,
             payments = payments,
+            groupedByPayerPayments = groupedByPayerPayments,
             extras = extras,
             arrears = arrears,
             totalMonthlyIncome = totalMonthly,
@@ -479,6 +558,7 @@ object AccountingReportExporter {
             totalExtrasCollected = extras.sumOf { it.collectedAmount },
             totalExtrasTarget = extras.sumOf { it.expectedTotal },
             totalArrearsAmount = arrears.sumOf { it.totalArrears },
+            monthlySeries = monthlySeries,
             expenseByCategory = expenseByCategory,
             blockSummaries = blockSummaries,
             groupedMonthlyRows = groupLedger(allMonthly, "Total recettes mensualités"),
@@ -488,6 +568,93 @@ object AccountingReportExporter {
             groupedPaymentsRows = groupedPayments,
             groupedArrearsRows = groupedArrears
         )
+    }
+
+    /** Regroupe une liste de clés "YYYY-MM" en intervalles lisibles : ex. "Janv.–Mars, Mai 2026". */
+    fun formatCompactMonths(monthKeys: List<String>): String {
+        val sorted = monthKeys.map { it.trim() }.filter { it.length >= 7 }.distinct().sorted()
+        if (sorted.isEmpty()) return "—"
+        val byYear = sorted.groupBy { MonthUtils.parseMonthKey(it).first }.toSortedMap()
+        return byYear.entries.joinToString(", ") { (year, keys) ->
+            val monthNums = keys.map { MonthUtils.parseMonthKey(it).second }.distinct().sorted()
+            val runs = mutableListOf<Pair<Int, Int>>()
+            var start = monthNums.first()
+            var prev = start
+            for (m in monthNums.drop(1)) {
+                if (m == prev + 1) {
+                    prev = m
+                } else {
+                    runs.add(start to prev)
+                    start = m
+                    prev = m
+                }
+            }
+            runs.add(start to prev)
+            val labels = runs.joinToString(", ") { (a, b) ->
+                val aLbl = MonthUtils.formatMonthShort(String.format(Locale.US, "%04d-%02d", year, a))
+                if (a == b) aLbl
+                else {
+                    val bLbl = MonthUtils.formatMonthShort(String.format(Locale.US, "%04d-%02d", year, b))
+                    "$aLbl–$bLbl"
+                }
+            }
+            "$labels $year"
+        }
+    }
+
+    private fun buildMonthlySeries(
+        monthly: List<LedgerEntryEntity>,
+        extras: List<LedgerEntryEntity>,
+        others: List<LedgerEntryEntity>,
+        expenses: List<LedgerEntryEntity>
+    ): List<MonthlyReportPoint> {
+        val monthlyByMk = monthly.groupBy { monthKeyFmt.format(Date(it.entryDate)) }
+        val extrasByMk = extras.groupBy { monthKeyFmt.format(Date(it.entryDate)) }
+        val othersByMk = others.groupBy { monthKeyFmt.format(Date(it.entryDate)) }
+        val expensesByMk = expenses.groupBy { monthKeyFmt.format(Date(it.entryDate)) }
+        val activeKeys = (monthlyByMk.keys + extrasByMk.keys + othersByMk.keys + expensesByMk.keys).sorted()
+        if (activeKeys.isEmpty()) return emptyList()
+
+        // Remplir les mois intermédiaires si l'écart est raisonnable (<= 18 mois) pour une courbe fluide
+        val keys = buildList {
+            var cur = activeKeys.first()
+            val last = activeKeys.last()
+            var guard = 0
+            while (cur <= last && guard < 18) {
+                add(cur)
+                if (cur == last) break
+                cur = MonthUtils.offsetMonth(cur, 1)
+                guard++
+            }
+            if (cur != last) {
+                clear()
+                addAll(activeKeys)
+            }
+        }
+        val multiYear = keys.map { MonthUtils.parseMonthKey(it).first }.distinct().size > 1
+        var runningCumulative = 0.0
+        return keys.map { mk ->
+            val mInc = monthlyByMk[mk]?.sumOf { it.amount } ?: 0.0
+            val eInc = extrasByMk[mk]?.sumOf { it.amount } ?: 0.0
+            val oInc = othersByMk[mk]?.sumOf { it.amount } ?: 0.0
+            val totInc = mInc + eInc + oInc
+            val totExp = expensesByMk[mk]?.sumOf { it.amount } ?: 0.0
+            val net = totInc - totExp
+            runningCumulative += net
+            val (y, _) = MonthUtils.parseMonthKey(mk)
+            val short = if (multiYear) "${MonthUtils.formatMonthShort(mk)} ${y % 100}" else MonthUtils.formatMonthShort(mk)
+            MonthlyReportPoint(
+                monthKey = mk,
+                shortLabel = short,
+                monthlyIncome = mInc,
+                extraIncome = eInc,
+                otherIncome = oInc,
+                totalIncome = totInc,
+                totalExpense = totExp,
+                net = net,
+                cumulativeNet = runningCumulative
+            )
+        }
     }
 
     fun exportReport(
@@ -571,6 +738,23 @@ object AccountingReportExporter {
                     row(cat.labelFr, csvNumberFmt.format(amt), csvNumberFmt.format((amt / totalExp) * 100.0))
                 }
             }
+            if (dataset.monthlySeries.isNotEmpty()) {
+                sb.append("\r\n")
+                row("RÉCAPITULATIF MENSUEL (ENTRÉES / DÉPENSES / SOLDE CUMULÉ)")
+                row("Mois", "Mensualités ($c)", "Extras ($c)", "Autres ($c)", "Total entrées ($c)", "Dépenses ($c)", "Solde mois ($c)", "Solde cumulé ($c)")
+                dataset.monthlySeries.forEach { pt ->
+                    row(
+                        pt.shortLabel,
+                        csvNumberFmt.format(pt.monthlyIncome),
+                        csvNumberFmt.format(pt.extraIncome),
+                        csvNumberFmt.format(pt.otherIncome),
+                        csvNumberFmt.format(pt.totalIncome),
+                        csvNumberFmt.format(pt.totalExpense),
+                        csvNumberFmt.format(pt.net),
+                        csvNumberFmt.format(pt.cumulativeNet)
+                    )
+                }
+            }
             sb.append("\r\n")
         }
 
@@ -645,6 +829,34 @@ object AccountingReportExporter {
                 dataset.groupedPaymentsRows.forEach { g ->
                     row(g.label, g.count.toString(), csvNumberFmt.format(g.amount))
                 }
+            } else if (opt.groupPaymentsByPayer) {
+                row("PAIEMENTS REGROUPÉS PAR VOISIN / LOCATAIRE (${dataset.groupedByPayerPayments.size} ligne(s))")
+                val headers = buildList {
+                    add("Appartement"); add("Bloc"); add("Payeur / Locataire"); add("Mois concernés"); add("Nb mois"); add("Mode(s)")
+                    if (opt.includeReceiptRefs) add("Reçus")
+                    add("Montant total ($c)")
+                }
+                row(*headers.toTypedArray())
+                dataset.groupedByPayerPayments.forEach { gp ->
+                    val cols = buildList {
+                        add(gp.apartmentNumber)
+                        add(gp.building)
+                        add(gp.payerName)
+                        add(gp.monthsLabel)
+                        add(gp.monthsCount.toString())
+                        add(gp.methodsLabel)
+                        if (opt.includeReceiptRefs) add(gp.receiptRefsLabel)
+                        add(csvNumberFmt.format(gp.totalAmount))
+                    }
+                    row(*cols.toTypedArray())
+                }
+                val totalCols = buildList {
+                    add("TOTAL"); add(""); add("${dataset.groupedByPayerPayments.size} payeur(s)"); add("")
+                    add(dataset.payments.size.toString()); add("")
+                    if (opt.includeReceiptRefs) add("")
+                    add(csvNumberFmt.format(dataset.totalPaymentsAmount))
+                }
+                row(*totalCols.toTypedArray())
             } else {
                 row("DÉTAIL DES PAIEMENTS PAR VOISIN (${dataset.payments.size})")
                 val headers = buildList {
@@ -831,6 +1043,32 @@ object AccountingReportExporter {
                 }
             }
             sb.append("</Table></Worksheet>\n")
+
+            if (dataset.monthlySeries.isNotEmpty()) {
+                sb.append("""<Worksheet ss:Name="Évolution mensuelle"><Table>""").append("\n")
+                sb.append("""<Column ss:Width="85"/><Column ss:Width="90"/><Column ss:Width="80"/><Column ss:Width="80"/><Column ss:Width="95"/><Column ss:Width="90"/><Column ss:Width="90"/><Column ss:Width="95"/>""").append("\n")
+                sheetHeader("ÉVOLUTION MENSUELLE — ENTRÉES, DÉPENSES & SOLDE CUMULÉ", 8)
+                row(
+                    textCell("Mois", "sHeader") + textCell("Mensualités ($c)", "sHeader") +
+                        textCell("Extras ($c)", "sHeader") + textCell("Autres ($c)", "sHeader") +
+                        textCell("Total entrées ($c)", "sHeader") + textCell("Dépenses ($c)", "sHeader") +
+                        textCell("Solde mois ($c)", "sHeader") + textCell("Cumulé ($c)", "sHeader")
+                )
+                dataset.monthlySeries.forEach { pt ->
+                    row(
+                        textCell(pt.shortLabel) + numCell(pt.monthlyIncome) + numCell(pt.extraIncome) +
+                            numCell(pt.otherIncome) + numCell(pt.totalIncome) + numCell(pt.totalExpense) +
+                            numCell(pt.net) + numCell(pt.cumulativeNet)
+                    )
+                }
+                row(
+                    textCell("TOTAL", "sBold") + numCell(dataset.totalMonthlyIncome, "sMoneyBold") +
+                        numCell(dataset.totalExtraIncome, "sMoneyBold") + numCell(dataset.totalOtherIncome, "sMoneyBold") +
+                        numCell(dataset.totalIncome, "sMoneyBold") + numCell(dataset.totalExpense, "sMoneyBold") +
+                        numCell(dataset.netBalance, "sMoneyBold") + numCell(dataset.monthlySeries.last().cumulativeNet, "sMoneyBold")
+                )
+                sb.append("</Table></Worksheet>\n")
+            }
         }
 
         if (dataset.criteria.hasAnyIncomeSelected) {
@@ -944,6 +1182,44 @@ object AccountingReportExporter {
                     row(textCell(g.label) + numCell(g.count.toDouble()) + numCell(g.amount))
                 }
                 row(textCell("TOTAL", "sBold") + numCell(dataset.payments.size.toDouble(), "sBold") + numCell(dataset.totalPaymentsAmount, "sMoneyBold"))
+            } else if (opt.groupPaymentsByPayer) {
+                val colCount = 7 + (if (opt.includeReceiptRefs) 1 else 0)
+                sb.append("""<Column ss:Width="65"/><Column ss:Width="75"/><Column ss:Width="145"/><Column ss:Width="175"/><Column ss:Width="60"/><Column ss:Width="95"/>""")
+                if (opt.includeReceiptRefs) sb.append("""<Column ss:Width="140"/>""")
+                sb.append("""<Column ss:Width="95"/>""")
+                sb.append("\n")
+                sheetHeader("PAIEMENTS REGROUPÉS PAR VOISIN / LOCATAIRE", colCount)
+                val hdr = buildString {
+                    append(textCell("Appt", "sHeader")); append(textCell("Bloc", "sHeader"))
+                    append(textCell("Payeur / Locataire", "sHeader")); append(textCell("Mois concernés", "sHeader"))
+                    append(textCell("Nb mois", "sHeader")); append(textCell("Mode(s)", "sHeader"))
+                    if (opt.includeReceiptRefs) append(textCell("Reçus", "sHeader"))
+                    append(textCell("Total ($c)", "sHeader"))
+                }
+                row(hdr)
+                dataset.groupedByPayerPayments.forEach { gp ->
+                    val r = buildString {
+                        append(textCell(gp.apartmentNumber))
+                        append(textCell(gp.building))
+                        append(textCell(gp.payerName))
+                        append(textCell(gp.monthsLabel))
+                        append(numCell(gp.monthsCount.toDouble()))
+                        append(textCell(gp.methodsLabel))
+                        if (opt.includeReceiptRefs) append(textCell(gp.receiptRefsLabel))
+                        append(numCell(gp.totalAmount))
+                    }
+                    row(r)
+                }
+                val totalCells = buildString {
+                    append(textCell("TOTAL", "sBold")); append(textCell("", "sBold"))
+                    append(textCell("${dataset.groupedByPayerPayments.size} payeur(s)", "sBold"))
+                    append(textCell("", "sBold"))
+                    append(numCell(dataset.payments.size.toDouble(), "sBold"))
+                    append(textCell("", "sBold"))
+                    if (opt.includeReceiptRefs) append(textCell("", "sBold"))
+                    append(numCell(dataset.totalPaymentsAmount, "sMoneyBold"))
+                }
+                row(totalCells)
             } else {
                 val colCount = 6 + (if (opt.includeReceiptRefs) 1 else 0) + (if (opt.includeNotes) 1 else 0)
                 sb.append("""<Column ss:Width="80"/><Column ss:Width="65"/><Column ss:Width="145"/><Column ss:Width="75"/><Column ss:Width="85"/>""")
@@ -1209,26 +1485,287 @@ object AccountingReportExporter {
                 val maxVal = items.maxOfOrNull { it.second }?.takeIf { it > 0.0 } ?: return
                 val totalVal = items.sumOf { it.second }.takeIf { it > 0.0 } ?: 1.0
                 drawSectionTitle(title)
+                val cardH = items.size * 17f + 14f
+                ensureSpace(cardH + 8f)
+                val c = canvas ?: return
+                val cardTop = y
+                paint.color = Color.WHITE
+                c.drawRoundRect(RectF(margin, cardTop, pageWidth - margin, cardTop + cardH), 8f, 8f, paint)
+                val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE; strokeWidth = 0.8f; color = border
+                }
+                c.drawRoundRect(RectF(margin, cardTop, pageWidth - margin, cardTop + cardH), 8f, 8f, strokeP)
+                y += 8f
                 val labelW = contentWidth * 0.34f
-                val valueW = contentWidth * 0.24f
-                val barMaxW = contentWidth - labelW - valueW - 14f
+                val valueW = contentWidth * 0.25f
+                val barMaxW = contentWidth - labelW - valueW - 22f
                 items.forEach { (label, value, color) ->
-                    ensureSpace(19f)
-                    val c = canvas ?: return@forEach
-                    c.drawText(ellipsize(label, bodyPaint, labelW - 6f), margin + 4f, y + 10f, bodyPaint)
+                    val cc = canvas ?: return@forEach
+                    cc.drawText(ellipsize(label, bodyPaint, labelW - 10f), margin + 10f, y + 10f, bodyPaint)
                     val barLeft = margin + labelW
                     paint.color = lightBg
-                    c.drawRoundRect(RectF(barLeft, y + 2f, barLeft + barMaxW, y + 11f), 3f, 3f, paint)
-                    val fillW = ((value / maxVal).toFloat() * barMaxW).coerceAtLeast(3f)
+                    cc.drawRoundRect(RectF(barLeft, y + 2f, barLeft + barMaxW, y + 11f), 4f, 4f, paint)
+                    val fillW = ((value / maxVal).toFloat() * barMaxW).coerceAtLeast(4f)
                     paint.color = color
-                    c.drawRoundRect(RectF(barLeft, y + 2f, barLeft + fillW, y + 11f), 3f, 3f, paint)
+                    cc.drawRoundRect(RectF(barLeft, y + 2f, barLeft + fillW, y + 11f), 4f, 4f, paint)
                     val pct = String.format(frLocale, "%.0f%%", (value / totalVal) * 100.0)
                     val valTxt = "${amountFmt.format(value)} ${dataset.currency} ($pct)"
                     val tw = bodyBoldPaint.measureText(valTxt)
-                    c.drawText(valTxt, pageWidth - margin - tw - 4f, y + 10f, bodyBoldPaint)
-                    y += 16f
+                    cc.drawText(valTxt, pageWidth - margin - tw - 10f, y + 10f, bodyBoldPaint)
+                    y += 17f
                 }
-                y += 8f
+                y = cardTop + cardH + 10f
+            }
+
+            fun drawMonthlyBarsChart(series: List<MonthlyReportPoint>) {
+                if (series.isEmpty()) return
+                val maxVal = series.maxOf { maxOf(it.totalIncome, it.totalExpense) }.takeIf { it > 0.0 } ?: return
+                val niceMax = maxVal * 1.15
+                drawSectionTitle("Diagramme mensuel · Entrées vs Dépenses")
+                val chartCardH = 166f
+                ensureSpace(chartCardH + 10f)
+                val c = canvas ?: return
+                val cardTop = y
+                paint.color = Color.WHITE
+                c.drawRoundRect(RectF(margin, cardTop, pageWidth - margin, cardTop + chartCardH), 8f, 8f, paint)
+                val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 0.8f; color = border }
+                c.drawRoundRect(RectF(margin, cardTop, pageWidth - margin, cardTop + chartCardH), 8f, 8f, strokeP)
+
+                // Légende en haut à droite
+                val legendPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = slateDark; textSize = 7.4f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+                val lx = pageWidth - margin - 134f
+                paint.color = greenText; c.drawRoundRect(RectF(lx, cardTop + 8f, lx + 8f, cardTop + 15f), 2f, 2f, paint)
+                c.drawText("Entrées", lx + 11f, cardTop + 14.5f, legendPaint)
+                paint.color = redText; c.drawRoundRect(RectF(lx + 58f, cardTop + 8f, lx + 66f, cardTop + 15f), 2f, 2f, paint)
+                c.drawText("Dépenses", lx + 69f, cardTop + 14.5f, legendPaint)
+
+                val plotLeft = margin + 48f
+                val plotRight = pageWidth - margin - 14f
+                val plotTop = cardTop + 26f
+                val plotBottom = cardTop + chartCardH - 26f
+                val plotW = plotRight - plotLeft
+                val plotH = plotBottom - plotTop
+
+                val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE; strokeWidth = 0.6f; color = border
+                    pathEffect = DashPathEffect(floatArrayOf(3f, 3f), 0f)
+                }
+                val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = slateMuted; textSize = 6.6f }
+                for (step in 0..3) {
+                    val frac = step / 3f
+                    val gy = plotBottom - frac * plotH
+                    c.drawLine(plotLeft, gy, plotRight, gy, gridPaint)
+                    val tickVal = niceMax * frac
+                    val lbl = if (tickVal >= 1000) String.format(frLocale, "%.1fk", tickVal / 1000.0) else String.format(frLocale, "%.0f", tickVal)
+                    val tw = axisPaint.measureText(lbl)
+                    c.drawText(lbl, plotLeft - tw - 6f, gy + 2.5f, axisPaint)
+                }
+
+                val slotW = plotW / series.size.toFloat()
+                val pairGap = 2f
+                val barW = ((slotW * 0.66f) - pairGap).div(2f).coerceIn(4f, 18f)
+                val valLblPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 6.0f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+
+                series.forEachIndexed { idx, pt ->
+                    val cx = plotLeft + slotW * idx + slotW / 2f
+                    val incH = ((pt.totalIncome / niceMax).toFloat() * plotH).coerceAtLeast(if (pt.totalIncome > 0) 2f else 0f)
+                    val expH = ((pt.totalExpense / niceMax).toFloat() * plotH).coerceAtLeast(if (pt.totalExpense > 0) 2f else 0f)
+
+                    if (incH > 0f) {
+                        val rect = RectF(cx - barW - pairGap / 2f, plotBottom - incH, cx - pairGap / 2f, plotBottom)
+                        paint.color = greenText
+                        c.drawRoundRect(rect, 2.5f, 2.5f, paint)
+                        if (series.size <= 8) {
+                            val t = String.format(frLocale, "%.0f", pt.totalIncome)
+                            valLblPaint.color = greenText
+                            c.drawText(t, rect.centerX() - valLblPaint.measureText(t) / 2f, rect.top - 3f, valLblPaint)
+                        }
+                    }
+                    if (expH > 0f) {
+                        val rect = RectF(cx + pairGap / 2f, plotBottom - expH, cx + pairGap / 2f + barW, plotBottom)
+                        paint.color = redText
+                        c.drawRoundRect(rect, 2.5f, 2.5f, paint)
+                        if (series.size <= 8) {
+                            val t = String.format(frLocale, "%.0f", pt.totalExpense)
+                            valLblPaint.color = redText
+                            c.drawText(t, rect.centerX() - valLblPaint.measureText(t) / 2f, rect.top - 3f, valLblPaint)
+                        }
+                    }
+
+                    val mLbl = ellipsize(pt.shortLabel, axisPaint, slotW - 2f)
+                    c.drawText(mLbl, cx - axisPaint.measureText(mLbl) / 2f, plotBottom + 13f, axisPaint)
+                }
+
+                // Ligne de base
+                paint.color = slateMuted; paint.strokeWidth = 0.8f
+                c.drawLine(plotLeft, plotBottom, plotRight, plotBottom, paint)
+                y = cardTop + chartCardH + 10f
+            }
+
+            fun drawCashflowCurveChart(series: List<MonthlyReportPoint>) {
+                if (series.size < 2) return
+                val allVals = series.flatMap { listOf(it.totalIncome, it.totalExpense, it.cumulativeNet, 0.0) }
+                val rawMin = allVals.minOrNull() ?: 0.0
+                val rawMax = allVals.maxOrNull() ?: 1.0
+                val span = (rawMax - rawMin).takeIf { it > 0.01 } ?: 1.0
+                val niceMin = if (rawMin < 0) rawMin * 1.1 else 0.0
+                val niceMax = rawMax + span * 0.14
+                val ySpan = (niceMax - niceMin).takeIf { it > 0.01 } ?: 1.0
+
+                drawSectionTitle("Courbe d'évolution · Trésorerie & flux cumulés")
+                val chartCardH = 168f
+                ensureSpace(chartCardH + 10f)
+                val c = canvas ?: return
+                val cardTop = y
+                paint.color = Color.WHITE
+                c.drawRoundRect(RectF(margin, cardTop, pageWidth - margin, cardTop + chartCardH), 8f, 8f, paint)
+                val strokeBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 0.8f; color = border }
+                c.drawRoundRect(RectF(margin, cardTop, pageWidth - margin, cardTop + chartCardH), 8f, 8f, strokeBorder)
+
+                // Légende
+                val legendPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = slateDark; textSize = 7.3f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+                val lx = pageWidth - margin - 208f
+                paint.color = greenText; c.drawCircle(lx + 4f, cardTop + 12f, 3.2f, paint); c.drawText("Entrées", lx + 10f, cardTop + 14.5f, legendPaint)
+                paint.color = redText; c.drawCircle(lx + 62f, cardTop + 12f, 3.2f, paint); c.drawText("Dépenses", lx + 68f, cardTop + 14.5f, legendPaint)
+                paint.color = primaryColor; c.drawCircle(lx + 126f, cardTop + 12f, 3.2f, paint); c.drawText("Solde cumulé", lx + 132f, cardTop + 14.5f, legendPaint)
+
+                val plotLeft = margin + 48f
+                val plotRight = pageWidth - margin - 16f
+                val plotTop = cardTop + 26f
+                val plotBottom = cardTop + chartCardH - 26f
+                val plotW = plotRight - plotLeft
+                val plotH = plotBottom - plotTop
+
+                fun xFor(i: Int): Float = plotLeft + (i.toFloat() / (series.size - 1).coerceAtLeast(1)) * plotW
+                fun yFor(v: Double): Float = plotBottom - (((v - niceMin) / ySpan).toFloat() * plotH)
+
+                val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE; strokeWidth = 0.6f; color = border
+                    pathEffect = DashPathEffect(floatArrayOf(3f, 3f), 0f)
+                }
+                val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = slateMuted; textSize = 6.6f }
+                for (step in 0..3) {
+                    val frac = step / 3f
+                    val tickVal = niceMin + ySpan * frac
+                    val gy = yFor(tickVal)
+                    c.drawLine(plotLeft, gy, plotRight, gy, gridPaint)
+                    val lbl = if (kotlin.math.abs(tickVal) >= 1000) String.format(frLocale, "%.1fk", tickVal / 1000.0) else String.format(frLocale, "%.0f", tickVal)
+                    c.drawText(lbl, plotLeft - axisPaint.measureText(lbl) - 6f, gy + 2.5f, axisPaint)
+                }
+
+                fun smoothPath(values: List<Double>): Path {
+                    val path = Path()
+                    values.forEachIndexed { idx, v ->
+                        val px = xFor(idx); val py = yFor(v)
+                        if (idx == 0) path.moveTo(px, py)
+                        else {
+                            val prevX = xFor(idx - 1); val prevY = yFor(values[idx - 1])
+                            val midX = (prevX + px) / 2f
+                            path.cubicTo(midX, prevY, midX, py, px, py)
+                        }
+                    }
+                    return path
+                }
+
+                // Aire douce sous la courbe Entrées
+                val incValues = series.map { it.totalIncome }
+                val incPath = smoothPath(incValues)
+                val areaPath = Path(incPath).apply {
+                    lineTo(xFor(series.lastIndex), yFor(0.0).coerceIn(plotTop, plotBottom))
+                    lineTo(xFor(0), yFor(0.0).coerceIn(plotTop, plotBottom))
+                    close()
+                }
+                val areaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.FILL
+                    shader = LinearGradient(
+                        0f, plotTop, 0f, plotBottom,
+                        Color.argb(65, Color.red(greenText), Color.green(greenText), Color.blue(greenText)),
+                        Color.argb(5, Color.red(greenText), Color.green(greenText), Color.blue(greenText)),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                c.drawPath(areaPath, areaPaint)
+
+                // Lignes lissées
+                val incLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2.0f; color = greenText }
+                val expLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.8f; color = redText }
+                val cumLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE; strokeWidth = 2.0f; color = primaryColor
+                    pathEffect = DashPathEffect(floatArrayOf(5f, 3f), 0f)
+                }
+                c.drawPath(incPath, incLine)
+                c.drawPath(smoothPath(series.map { it.totalExpense }), expLine)
+                c.drawPath(smoothPath(series.map { it.cumulativeNet }), cumLine)
+
+                // Marqueurs circulaires + étiquettes axe X
+                series.forEachIndexed { idx, pt ->
+                    val px = xFor(idx)
+                    listOf(pt.totalIncome to greenText, pt.totalExpense to redText, pt.cumulativeNet to primaryColor).forEach { (v, clr) ->
+                        val py = yFor(v)
+                        paint.color = clr; c.drawCircle(px, py, 2.8f, paint)
+                        paint.color = Color.WHITE; c.drawCircle(px, py, 1.3f, paint)
+                    }
+                    val lbl = pt.shortLabel
+                    c.drawText(lbl, px - axisPaint.measureText(lbl) / 2f, plotBottom + 13f, axisPaint)
+                }
+                y = cardTop + chartCardH + 10f
+            }
+
+            fun drawIncomeDonutChart() {
+                if (dataset.totalIncome <= 0.0) return
+                val slices = buildList {
+                    if (dataset.totalMonthlyIncome > 0.0) add(Triple("Mensualités", dataset.totalMonthlyIncome, greenText))
+                    if (dataset.totalExtraIncome > 0.0) add(Triple("Extras", dataset.totalExtraIncome, amberBar))
+                    if (dataset.totalOtherIncome > 0.0) add(Triple("Autres recettes", dataset.totalOtherIncome, secondaryColor))
+                }
+                if (slices.isEmpty()) return
+                drawSectionTitle("Répartition des entrées (Camembert)")
+                val cardH = 128f
+                ensureSpace(cardH + 10f)
+                val c = canvas ?: return
+                val cardTop = y
+                paint.color = Color.WHITE
+                c.drawRoundRect(RectF(margin, cardTop, pageWidth - margin, cardTop + cardH), 8f, 8f, paint)
+                val strokeBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 0.8f; color = border }
+                c.drawRoundRect(RectF(margin, cardTop, pageWidth - margin, cardTop + cardH), 8f, 8f, strokeBorder)
+
+                val cx = margin + 84f
+                val cy = cardTop + cardH / 2f
+                val radius = 42f
+                val arcRect = RectF(cx - radius, cy - radius, cx + radius, cy + radius)
+                val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 17f }
+                var startAngle = -90f
+                slices.forEach { (_, amt, clr) ->
+                    val sweep = ((amt / dataset.totalIncome).toFloat() * 360f).coerceAtLeast(1.5f)
+                    ringPaint.color = clr
+                    c.drawArc(arcRect, startAngle, sweep - 1.2f, false, ringPaint)
+                    startAngle += sweep
+                }
+                // Texte centré dans l'anneau
+                val centerLbl = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = slateMuted; textSize = 6.8f; textAlign = Paint.Align.CENTER }
+                val centerVal = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = slateDark; textSize = 9.0f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); textAlign = Paint.Align.CENTER }
+                c.drawText("TOTAL ENTRÉES", cx, cy - 3f, centerLbl)
+                c.drawText(ellipsize("${amountFmt.format(dataset.totalIncome)} ${dataset.currency}", centerVal, 62f), cx, cy + 9f, centerVal)
+
+                // Légende détaillée à droite
+                var ly = cardTop + 34f
+                val lx = margin + 158f
+                slices.forEach { (label, amt, clr) ->
+                    val pct = String.format(frLocale, "%.1f %%", (amt / dataset.totalIncome) * 100.0)
+                    paint.color = clr
+                    c.drawRoundRect(RectF(lx, ly - 8f, lx + 10f, ly + 2f), 2.5f, 2.5f, paint)
+                    c.drawText(label, lx + 16f, ly, bodyBoldPaint)
+                    val amtStr = "${amountFmt.format(amt)} ${dataset.currency}  ($pct)"
+                    val tw = bodyBoldPaint.measureText(amtStr)
+                    c.drawText(amtStr, pageWidth - margin - tw - 16f, ly, bodyBoldPaint)
+                    paint.color = lightBg
+                    val barW = (pageWidth - margin - 16f) - (lx + 16f)
+                    c.drawRoundRect(RectF(lx + 16f, ly + 5f, lx + 16f + barW, ly + 9f), 2f, 2f, paint)
+                    paint.color = clr
+                    c.drawRoundRect(RectF(lx + 16f, ly + 5f, lx + 16f + (barW * (amt / dataset.totalIncome).toFloat()).coerceAtLeast(3f), ly + 9f), 2f, 2f, paint)
+                    ly += 28f
+                }
+                y = cardTop + cardH + 10f
             }
 
             fun money(v: Double): String = "${amountFmt.format(v)} ${dataset.currency}"
@@ -1297,43 +1834,78 @@ object AccountingReportExporter {
                 val gap = 8f
                 val cardW = (contentWidth - gap * 3) / 4f
                 val cards = listOf(
-                    Triple("MENSUALITÉS", money(dataset.totalMonthlyIncome), greenText),
-                    Triple("EXTRAS", money(dataset.totalExtraIncome), amberBar),
+                    Triple("TOTAL ENTRÉES", money(dataset.totalIncome), greenText),
                     Triple("DÉPENSES", money(dataset.totalExpense), redText),
-                    Triple("SOLDE NET", money(dataset.netBalance), if (dataset.netBalance >= 0) primaryColor else redText)
+                    Triple("SOLDE NET", money(dataset.netBalance), if (dataset.netBalance >= 0) primaryColor else redText),
+                    if (dataset.criteria.includeArrears) {
+                        Triple("IMPAYÉS", money(dataset.totalArrearsAmount), amberBar)
+                    } else {
+                        Triple("EXTRAS", money(dataset.totalExtraIncome), amberBar)
+                    }
                 )
                 cards.forEachIndexed { idx, (label, value, color) ->
                     val left = margin + idx * (cardW + gap)
                     paint.color = lightBg
-                    c.drawRoundRect(RectF(left, y, left + cardW, y + 48f), 6f, 6f, paint)
-                    c.drawText(label, left + 8f, y + 15f, mutedPaint)
+                    c.drawRoundRect(RectF(left, y, left + cardW, y + 54f), 7f, 7f, paint)
+                    // Bande d'accent supérieure
+                    paint.color = color
+                    c.drawRoundRect(RectF(left, y, left + cardW, y + 4.5f), 2f, 2f, paint)
+                    c.drawText(label, left + 8f, y + 19f, mutedPaint)
                     val valPaint = Paint(bodyBoldPaint).apply {
                         this.color = color
-                        textSize = 11.2f
+                        textSize = 11.4f
                     }
-                    c.drawText(ellipsize(value, valPaint, cardW - 14f), left + 8f, y + 35f, valPaint)
+                    c.drawText(ellipsize(value, valPaint, cardW - 14f), left + 8f, y + 38f, valPaint)
+                    val subHint = when (idx) {
+                        0 -> "${dataset.monthlyIncomeEntries.size + dataset.extraIncomeEntries.size + dataset.otherIncomeEntries.size} entrée(s)"
+                        1 -> "${dataset.expenseEntries.size} écriture(s)"
+                        2 -> if (dataset.netBalance >= 0) "Excédent" else "Déficit"
+                        else -> if (dataset.criteria.includeArrears) "${dataset.arrears.size} logement(s)" else "Collectes"
+                    }
+                    c.drawText(subHint, left + 8f, y + 49f, Paint(mutedPaint).apply { textSize = 6.8f })
                 }
-                y += 58f
-                if (dataset.totalOtherIncome > 0.0) {
-                    c.drawText(
-                        "Autres recettes de la période : ${money(dataset.totalOtherIncome)}  ·  Total général recettes : ${money(dataset.totalIncome)}",
-                        margin + 4f, y, mutedPaint
+                y += 64f
+
+                // Tableau récapitulatif synthétique (Recettes / Entrées / Dépenses / Solde)
+                drawSectionTitle("Résumé récapitulatif de la période")
+                val recapCols = listOf(
+                    "Rubrique" to contentWidth * 0.48f,
+                    "Opérations" to contentWidth * 0.16f,
+                    "Part / Ratio" to contentWidth * 0.14f,
+                    "Montant" to contentWidth * 0.22f
+                )
+                drawTableHeader(recapCols)
+                val incDenom = dataset.totalIncome.takeIf { it > 0.0 } ?: 1.0
+                val recapRows = listOf(
+                    Triple("Recettes mensualités", "${dataset.monthlyIncomeEntries.size}" to String.format(frLocale, "%.0f %%", (dataset.totalMonthlyIncome / incDenom) * 100.0), money(dataset.totalMonthlyIncome) to greenText),
+                    Triple("Recettes extras (collectes)", "${dataset.extraIncomeEntries.size}" to String.format(frLocale, "%.0f %%", (dataset.totalExtraIncome / incDenom) * 100.0), money(dataset.totalExtraIncome) to amberBar),
+                    Triple("Autres recettes", "${dataset.otherIncomeEntries.size}" to String.format(frLocale, "%.0f %%", (dataset.totalOtherIncome / incDenom) * 100.0), money(dataset.totalOtherIncome) to secondaryColor),
+                    Triple("TOTAL ENTRÉES / RECETTES", "${dataset.monthlyIncomeEntries.size + dataset.extraIncomeEntries.size + dataset.otherIncomeEntries.size}" to "100 %", money(dataset.totalIncome) to greenText),
+                    Triple("TOTAL DÉPENSES", "${dataset.expenseEntries.size}" to (if (dataset.totalIncome > 0.0) String.format(frLocale, "%.0f %%", (dataset.totalExpense / dataset.totalIncome) * 100.0) else "—"), "-${money(dataset.totalExpense)}" to redText),
+                    Triple("SOLDE NET (ENTRÉES − DÉPENSES)", "—" to (if (dataset.netBalance >= 0) "Excédent" else "Déficit"), money(dataset.netBalance) to (if (dataset.netBalance >= 0) primaryColor else redText))
+                )
+                recapRows.forEachIndexed { idx, (label, meta, amtPair) ->
+                    drawTableRow(
+                        listOf(label, meta.first, meta.second, amtPair.first),
+                        recapCols.map { it.second },
+                        idx,
+                        lastColor = amtPair.second
                     )
-                    y += 16f
                 }
+                y += 10f
 
-                if (opt.includePdfCharts && dataset.totalIncome > 0.0) {
-                    val incBars = buildList {
-                        if (dataset.totalMonthlyIncome > 0.0) add(Triple("Mensualités", dataset.totalMonthlyIncome, greenText))
-                        if (dataset.totalExtraIncome > 0.0) add(Triple("Extras", dataset.totalExtraIncome, amberBar))
-                        if (dataset.totalOtherIncome > 0.0) add(Triple("Autres recettes", dataset.totalOtherIncome, secondaryColor))
-                    }
-                    if (incBars.isNotEmpty()) {
-                        drawBarChart("Répartition des recettes", incBars)
-                    }
+                // Graphiques sélectionnés par l'utilisateur
+                val activeCharts = opt.activeCharts
+                if (ReportChartType.MONTHLY_BARS in activeCharts && dataset.monthlySeries.isNotEmpty()) {
+                    drawMonthlyBarsChart(dataset.monthlySeries)
                 }
-
-                if (opt.includePdfCharts && dataset.expenseByCategory.isNotEmpty()) {
+                if (ReportChartType.CASHFLOW_CURVE in activeCharts && dataset.monthlySeries.size >= 2) {
+                    drawCashflowCurveChart(dataset.monthlySeries)
+                }
+                if (ReportChartType.INCOME_DONUT in activeCharts && dataset.totalIncome > 0.0) {
+                    drawIncomeDonutChart()
+                }
+                if (ReportChartType.EXPENSE_BARS in activeCharts && dataset.expenseByCategory.isNotEmpty()) {
                     drawBarChart(
                         "Ventilation des dépenses par catégorie",
                         dataset.expenseByCategory.take(8).map { (cat, amt) -> Triple(cat.labelFr, amt, primaryColor) }
@@ -1405,6 +1977,39 @@ object AccountingReportExporter {
             if (dataset.criteria.includePayments) {
                 if (opt.hideNames) {
                     drawGroupedSection("Paiements mensualités — sans noms (${opt.grouping.labelFr})", dataset.groupedPaymentsRows, greenText)
+                } else if (opt.groupPaymentsByPayer) {
+                    drawSectionTitle("Paiements regroupés par voisin / locataire (${dataset.groupedByPayerPayments.size} ligne(s))")
+                    if (dataset.groupedByPayerPayments.isEmpty()) {
+                        ensureSpace(16f)
+                        canvas?.drawText("Aucun paiement enregistré sur cette période.", margin + 6f, y + 10f, mutedPaint)
+                        y += 18f
+                    } else {
+                        val cols = listOf(
+                            "Appt" to 46f,
+                            "Bloc" to 58f,
+                            "Payeur / Locataire" to contentWidth * 0.25f,
+                            "Mois concernés" to contentWidth - 236f - contentWidth * 0.25f,
+                            "Mode" to 56f,
+                            "Total" to 76f
+                        )
+                        drawTableHeader(cols)
+                        dataset.groupedByPayerPayments.forEachIndexed { i, gp ->
+                            drawTableRow(
+                                listOf(
+                                    gp.apartmentNumber,
+                                    gp.building,
+                                    gp.payerName,
+                                    gp.monthsLabel,
+                                    gp.methodsLabel,
+                                    money(gp.totalAmount)
+                                ),
+                                cols.map { it.second },
+                                i,
+                                lastColor = greenText
+                            )
+                        }
+                        y += 10f
+                    }
                 } else {
                     drawSectionTitle("Détail des paiements par voisin (${dataset.payments.size})")
                     if (dataset.payments.isEmpty()) {

@@ -274,4 +274,123 @@ class ExampleRobolectricTest {
     assertTrue(com.example.util.TenantHistoryHelper.shortPayerLabel("Youssef Ali") == "Y. Ali")
     assertTrue(com.example.util.TenantHistoryHelper.shortPayerLabel("Nadia") == "Nadia")
   }
+
+  @Test
+  fun `grouped payments compact months monthly recap and chart selection work correctly`() {
+    // 1. Formatage compact des mois
+    assertTrue(
+      com.example.util.AccountingReportExporter.formatCompactMonths(emptyList()) == "—"
+    )
+    assertTrue(
+      com.example.util.AccountingReportExporter.formatCompactMonths(
+        listOf("2026-05", "2026-01", "2026-03", "2026-02", "2026-02")
+      ) == "Janv.–Mars, Mai 2026"
+    )
+    assertTrue(
+      com.example.util.AccountingReportExporter.formatCompactMonths(
+        listOf("2025-11", "2025-12", "2026-01", "2026-02")
+      ) == "Nov.–Déc. 2025, Janv.–Févr. 2026"
+    )
+
+    // 2. Regroupement des paiements par payeur en séparant ancien et nouveau locataire
+    val janTs = 1_767_225_600_000L // ~2026-01-01
+    val febTs = janTs + 86_400_000L * 32
+    val marTs = janTs + 86_400_000L * 60
+    val mayTs = janTs + 86_400_000L * 120
+    val resident = com.example.data.model.ResidentEntity(
+      syncId = "r-grp", apartmentNumber = "A-101", building = "Bloc A", floor = 1,
+      fullName = "Karim Benali", tenantName = "Nadia Haddad", phone = "", email = "",
+      residentType = "LOCATAIRE", monthlyFee = 100.0, moveInDate = "2026-01-01", notes = ""
+    )
+    val payments = listOf(
+      com.example.data.model.PaymentEntity(
+        syncId = "p1", residentSyncId = "r-grp", periodMonth = "2026-01",
+        amountPaid = 100.0, expectedAmount = 100.0, paymentDate = janTs,
+        method = "ESPECES", receiptRef = "R1", payerName = "Youssef Ali"
+      ),
+      com.example.data.model.PaymentEntity(
+        syncId = "p2", residentSyncId = "r-grp", periodMonth = "2026-02",
+        amountPaid = 100.0, expectedAmount = 100.0, paymentDate = febTs,
+        method = "ESPECES", receiptRef = "R2", payerName = "Youssef Ali"
+      ),
+      com.example.data.model.PaymentEntity(
+        syncId = "p3", residentSyncId = "r-grp", periodMonth = "2026-03",
+        amountPaid = 100.0, expectedAmount = 100.0, paymentDate = marTs,
+        method = "VIREMENT", receiptRef = "R3", payerName = "Nadia Haddad"
+      ),
+      com.example.data.model.PaymentEntity(
+        syncId = "p4", residentSyncId = "r-grp", periodMonth = "2026-05",
+        amountPaid = 100.0, expectedAmount = 100.0, paymentDate = mayTs,
+        method = "VIREMENT", receiptRef = "R4", payerName = "Nadia Haddad"
+      )
+    )
+    val ledger = listOf(
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "l1", type = "RECETTE", category = "COTISATION", title = "Cotisation Janv",
+        description = "", amount = 100.0, entryDate = janTs, method = "ESPECES",
+        receiptRef = "R1", recordedByRole = "SYNDIC", linkedPaymentSyncId = "p1"
+      ),
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "l2", type = "DEPENSE", category = "EAU", title = "Facture eau",
+        description = "", amount = 40.0, entryDate = marTs, method = "VIREMENT",
+        receiptRef = "F1", recordedByRole = "SYNDIC"
+      )
+    )
+    val state = com.example.ui.SyndicUiState(
+      settings = com.example.data.local.AppSettings(residenceName = "Residence Strasbourg", currencySymbol = "€"),
+      residents = listOf(resident),
+      payments = payments,
+      ledgerEntries = ledger
+    )
+    val range = com.example.util.AccountingReportExporter.computeDateRange(
+      preset = com.example.util.ReportPeriodPreset.CUSTOM,
+      customStartMs = janTs - 86_400_000L,
+      customEndMs = mayTs + 86_400_000L
+    )
+    val criteria = com.example.util.ReportCriteria(
+      includeSummary = true, includeMonthlyIncome = true, includeExtraIncome = true,
+      includeOtherIncome = true, includeExpenses = true, includeExtras = false,
+      includePayments = true, includeArrears = false
+    )
+    val groupedOptions = com.example.util.ReportOptions(
+      detailMode = com.example.util.ReportDetailMode.DETAILED,
+      paymentsDisplayMode = com.example.util.ReportPaymentsDisplayMode.GROUPED_BY_PAYER,
+      includePdfCharts = true,
+      selectedCharts = setOf(
+        com.example.util.ReportChartType.CASHFLOW_CURVE,
+        com.example.util.ReportChartType.MONTHLY_BARS
+      )
+    )
+    val dataset = com.example.util.AccountingReportExporter.buildDataset(state, range, criteria, groupedOptions, mayTs)
+    assertTrue("Expected 2 grouped payer rows", dataset.groupedByPayerPayments.size == 2)
+    val youssef = dataset.groupedByPayerPayments.firstOrNull { it.payerName == "Youssef Ali" }
+    val nadia = dataset.groupedByPayerPayments.firstOrNull { it.payerName == "Nadia Haddad" }
+    assertTrue(youssef != null && youssef.totalAmount == 200.0 && youssef.monthsLabel == "Janv.–Févr. 2026")
+    assertTrue(nadia != null && nadia.totalAmount == 200.0 && nadia.monthsLabel == "Mars, Mai 2026")
+    assertTrue("Expected monthly series with filled gap months", dataset.monthlySeries.size >= 3)
+
+    // 3. CSV et Excel contiennent les colonnes regroupées et le récapitulatif mensuel
+    val csv = com.example.util.AccountingReportExporter.buildCsv(dataset)
+    assertTrue(csv.contains("RÉCAPITULATIF MENSUEL"))
+    assertTrue(csv.contains("Mois concernés"))
+    assertTrue(csv.contains("Janv.–Févr. 2026"))
+    assertTrue(csv.contains("Mars, Mai 2026"))
+
+    val excel = com.example.util.AccountingReportExporter.buildExcelXml(dataset)
+    assertTrue(excel.contains("Évolution mensuelle"))
+    assertTrue(excel.contains("Mois concernés"))
+    assertTrue(excel.contains("Janv.–Févr. 2026"))
+    assertTrue(excel.contains("Mars, Mai 2026"))
+
+    // 4. Filtrage des graphiques sélectionnables
+    assertTrue(
+      groupedOptions.activeCharts == setOf(
+        com.example.util.ReportChartType.CASHFLOW_CURVE,
+        com.example.util.ReportChartType.MONTHLY_BARS
+      )
+    )
+    assertTrue(groupedOptions.copy(includePdfCharts = false).activeCharts.isEmpty())
+    assertTrue(groupedOptions.copy(selectedCharts = emptySet()).activeCharts.isEmpty())
+  }
 }
+

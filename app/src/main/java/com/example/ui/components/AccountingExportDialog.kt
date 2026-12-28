@@ -20,14 +20,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FormatListBulleted
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -68,12 +73,14 @@ import com.example.ui.SyndicUiState
 import com.example.util.AccountingReportExporter
 import com.example.util.Formatters
 import com.example.util.GeneratedReport
+import com.example.util.ReportChartType
 import com.example.util.ReportCriteria
 import com.example.util.ReportDetailMode
 import com.example.util.ReportFormat
 import com.example.util.ReportGrouping
 import com.example.util.ReportOptions
 import com.example.util.ReportOrientation
+import com.example.util.ReportPaymentsDisplayMode
 import com.example.util.ReportPeriodPreset
 import com.example.util.ReportTheme
 import kotlinx.coroutines.Dispatchers
@@ -276,6 +283,38 @@ fun AccountingExportDialog(
                             )
                         }
                     }
+                } else {
+                    Text(
+                        text = "Affichage des paiements mensualités :",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ReportPaymentsDisplayMode.entries.forEach { pm ->
+                            FilterChip(
+                                selected = options.paymentsDisplayMode == pm,
+                                onClick = { options = options.copy(paymentsDisplayMode = pm) },
+                                leadingIcon = {
+                                    Icon(
+                                        if (pm == ReportPaymentsDisplayMode.GROUPED_BY_PAYER) Icons.Rounded.Layers
+                                        else Icons.Rounded.FormatListBulleted,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text(pm.labelFr) },
+                                modifier = Modifier.testTag("export_payments_mode_${pm.name.lowercase()}")
+                            )
+                        }
+                    }
+                    Text(
+                        text = options.paymentsDisplayMode.descriptionFr,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 // 3. Contenu (séparation mensualités / extras / autres)
@@ -323,7 +362,11 @@ fun AccountingExportDialog(
                         criteria.includeExpenses
                     ) { criteria = criteria.copy(includeExpenses = it) }
                     CriteriaCheckRow(
-                        if (options.hideNames) "Paiements mensualités (regroupés)" else "Détail des paiements par voisin (${previewDataset.payments.size})",
+                        when {
+                            options.hideNames -> "Paiements mensualités (regroupés sans noms)"
+                            options.groupPaymentsByPayer -> "Paiements regroupés par locataire (${previewDataset.groupedByPayerPayments.size} ligne(s))"
+                            else -> "Détail des paiements par voisin (${previewDataset.payments.size})"
+                        },
                         criteria.includePayments
                     ) { criteria = criteria.copy(includePayments = it) }
                     CriteriaCheckRow(
@@ -405,15 +448,66 @@ fun AccountingExportDialog(
                     }
                 }
 
+                // Graphiques personnalisables pour le PDF
+                if (selectedFormat == ReportFormat.PDF) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Graphiques du résumé (${options.selectedCharts.size}/${ReportChartType.entries.size})",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        TextButton(
+                            onClick = {
+                                val next = if (options.selectedCharts.size == ReportChartType.entries.size) {
+                                    emptySet()
+                                } else ReportChartType.entries.toSet()
+                                options = options.copy(
+                                    selectedCharts = next,
+                                    includePdfCharts = next.isNotEmpty()
+                                )
+                            }
+                        ) {
+                            Text(if (options.selectedCharts.size == ReportChartType.entries.size) "Aucun" else "Tous")
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ReportChartType.entries.forEach { chart ->
+                            val selected = chart in options.selectedCharts
+                            val icon = when (chart) {
+                                ReportChartType.MONTHLY_BARS -> Icons.Rounded.BarChart
+                                ReportChartType.CASHFLOW_CURVE -> Icons.Rounded.ShowChart
+                                ReportChartType.INCOME_DONUT -> Icons.Rounded.DonutLarge
+                                ReportChartType.EXPENSE_BARS -> Icons.Rounded.BarChart
+                            }
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    val next = if (selected) options.selectedCharts - chart else options.selectedCharts + chart
+                                    options = options.copy(
+                                        selectedCharts = next,
+                                        includePdfCharts = next.isNotEmpty()
+                                    )
+                                },
+                                leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text(chart.labelFr) },
+                                modifier = Modifier.testTag("export_chart_${chart.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
                 // Options avancées de présentation
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     CriteriaCheckRow("Tableau de ventilation par bloc", options.includeBlockBreakdown) {
                         options = options.copy(includeBlockBreakdown = it)
                     }
                     if (selectedFormat == ReportFormat.PDF) {
-                        CriteriaCheckRow("Graphiques en barres (recettes & dépenses)", options.includePdfCharts) {
-                            options = options.copy(includePdfCharts = it)
-                        }
                         CriteriaCheckRow("Zone de signatures en bas du rapport", options.includeSignatures) {
                             options = options.copy(includeSignatures = it)
                         }
@@ -422,8 +516,10 @@ fun AccountingExportDialog(
                         CriteriaCheckRow("Inclure les numéros de reçus & références", options.includeReceiptRefs) {
                             options = options.copy(includeReceiptRefs = it)
                         }
-                        CriteriaCheckRow("Inclure les notes & descriptions", options.includeNotes) {
-                            options = options.copy(includeNotes = it)
+                        if (!options.groupPaymentsByPayer) {
+                            CriteriaCheckRow("Inclure les notes & descriptions", options.includeNotes) {
+                                options = options.copy(includeNotes = it)
+                            }
                         }
                     }
                 }
@@ -473,10 +569,16 @@ fun AccountingExportDialog(
                     Text(
                         text = buildString {
                             append(activeRange.labelFr)
-                            if (options.hideNames) append(" · Sans noms (${options.grouping.labelFr})")
-                            append("\nMensualités : ${Formatters.money(previewDataset.totalMonthlyIncome, currency)}")
-                            append(" · Extras : ${Formatters.money(previewDataset.totalExtraIncome, currency)}")
+                            when {
+                                options.hideNames -> append(" · Sans noms (${options.grouping.labelFr})")
+                                options.groupPaymentsByPayer -> append(" · Paiements regroupés")
+                            }
+                            append("\nEntrées : ${Formatters.money(previewDataset.totalIncome, currency)}")
                             append(" · Dépenses : ${Formatters.money(previewDataset.totalExpense, currency)}")
+                            append(" · Solde : ${Formatters.money(previewDataset.netBalance, currency)}")
+                            if (selectedFormat == ReportFormat.PDF && options.selectedCharts.isNotEmpty()) {
+                                append("\n${options.selectedCharts.size} graphique(s) inclus · ${previewDataset.monthlySeries.size} mois")
+                            }
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer

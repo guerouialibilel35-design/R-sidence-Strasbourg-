@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -66,11 +67,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AttachmentEntity
+import com.example.data.model.CustomLedgerCategory
 import com.example.data.model.ExtraAssessmentEntity
 import com.example.data.model.ExtraCategory
 import com.example.data.model.ExtraContributionEntity
 import com.example.data.model.ExtraUrgency
 import com.example.data.model.LedgerCategory
+import com.example.data.model.LedgerCategoryResolver
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.LedgerType
 import com.example.data.model.PaymentEntity
@@ -1307,10 +1310,12 @@ fun AddEditLedgerDialog(
     currency: String,
     onDeleteExistingAttachment: (AttachmentEntity) -> Unit = {},
     onPreviewAttachment: (AttachmentEntity) -> Unit = {},
+    customCategories: List<CustomLedgerCategory> = emptyList(),
+    onAddCustomCategory: ((label: String, type: LedgerType) -> String)? = null,
     onDismiss: () -> Unit,
     onSave: (
         type: LedgerType,
-        category: LedgerCategory,
+        categoryKey: String,
         title: String,
         description: String,
         amount: Double,
@@ -1321,22 +1326,48 @@ fun AddEditLedgerDialog(
     ) -> Unit
 ) {
     var type by remember { mutableStateOf(existing?.let { LedgerType.fromName(it.type) } ?: initialType) }
-    var category by remember(type) {
-        val currentValid = existing?.let { LedgerCategory.fromName(it.category) }
+    val categoryOptions = remember(type, customCategories) {
+        LedgerCategoryResolver.optionsFor(type, customCategories)
+    }
+    var categoryKey by remember {
+        val currentKey = existing?.category
+        val initialOpts = LedgerCategoryResolver.optionsFor(type, customCategories)
+        val valid = currentKey != null && (initialOpts.any { it.key == currentKey } || LedgerCategoryResolver.isCustom(currentKey))
         mutableStateOf(
-            if (currentValid != null && currentValid.type == type) currentValid
-            else LedgerCategory.forType(type).first()
+            if (valid) currentKey!!
+            else initialOpts.firstOrNull()?.key ?: LedgerCategory.forType(type).first().name
         )
     }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf(existing?.title ?: "") }
     var description by remember { mutableStateOf(existing?.description ?: "") }
     var amountText by remember { mutableStateOf(existing?.amount?.toString()?.removeSuffix(".0") ?: "") }
-    var method by remember { mutableStateOf(existing?.let { PaymentMethod.fromName(it.method) } ?: PaymentMethod.VIREMENT) }
+    var method by remember { mutableStateOf(existing?.let { PaymentMethod.fromName(it.method) } ?: PaymentMethod.ESPECES) }
     var receiptRef by remember { mutableStateOf(existing?.receiptRef ?: "") }
     var entryDateMillis by remember(existing) { mutableStateOf(existing?.entryDate ?: System.currentTimeMillis()) }
     var showError by remember { mutableStateOf(false) }
 
     val pendingUris = remember { mutableStateListOf<Uri>() }
+
+    if (showAddCategoryDialog && onAddCustomCategory != null) {
+        val allExistingLabels = remember(customCategories) {
+            buildSet {
+                LedgerCategory.entries.forEach { add(it.labelFr) }
+                customCategories.forEach { add(it.label) }
+            }
+        }
+        AddCustomCategoryDialog(
+            initialType = type,
+            existingLabels = allExistingLabels,
+            onDismiss = { showAddCategoryDialog = false },
+            onCreate = { newLabel, newType ->
+                val createdKey = onAddCustomCategory(newLabel, newType)
+                type = newType
+                categoryKey = createdKey
+                showAddCategoryDialog = false
+            }
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1355,7 +1386,13 @@ fun AddEditLedgerDialog(
                     LedgerType.entries.forEach { t ->
                         FilterChip(
                             selected = type == t,
-                            onClick = { type = t },
+                            onClick = {
+                                if (type != t) {
+                                    type = t
+                                    val nextOpts = LedgerCategoryResolver.optionsFor(t, customCategories)
+                                    categoryKey = nextOpts.firstOrNull()?.key ?: LedgerCategory.forType(t).first().name
+                                }
+                            },
                             label = { Text(t.labelFr, fontWeight = FontWeight.SemiBold) },
                             modifier = Modifier.testTag("ledger_type_${t.name.lowercase()}")
                         )
@@ -1366,8 +1403,22 @@ fun AddEditLedgerDialog(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    LedgerCategory.forType(type).forEach { cat ->
-                        FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat.labelFr) })
+                    categoryOptions.forEach { opt ->
+                        FilterChip(
+                            selected = categoryKey == opt.key,
+                            onClick = { categoryKey = opt.key },
+                            label = { Text(opt.label) }
+                        )
+                    }
+                    if (onAddCustomCategory != null) {
+                        AssistChip(
+                            onClick = { showAddCategoryDialog = true },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Catégorie") },
+                            modifier = Modifier.testTag("ledger_add_category_chip")
+                        )
                     }
                 }
                 OutlinedTextField(
@@ -1437,7 +1488,7 @@ fun AddEditLedgerDialog(
                 onClick = {
                     val amt = amountText.toDoubleOrNull() ?: 0.0
                     if (title.isBlank() || amt <= 0.0) showError = true
-                    else onSave(type, category, title, description, amt, method, receiptRef, pendingUris.toList(), entryDateMillis)
+                    else onSave(type, categoryKey, title, description, amt, method, receiptRef, pendingUris.toList(), entryDateMillis)
                 },
                 modifier = Modifier.testTag("save_ledger_button")
             ) { Text("Enregistrer") }

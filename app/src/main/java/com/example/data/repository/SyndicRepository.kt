@@ -379,7 +379,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
     suspend fun saveLedgerEntry(
         existing: LedgerEntryEntity?,
         type: LedgerType,
-        category: LedgerCategory,
+        categoryKey: String,
         title: String,
         description: String,
         amount: Double,
@@ -393,7 +393,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
         val entry = LedgerEntryEntity(
             syncId = existing?.syncId ?: UUID.randomUUID().toString(),
             type = type.name,
-            category = category.name,
+            category = categoryKey,
             title = title.trim(),
             description = description.trim(),
             amount = amount.coerceAtLeast(0.0),

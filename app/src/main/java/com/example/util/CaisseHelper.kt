@@ -2,9 +2,12 @@ package com.example.util
 
 import com.example.data.model.AccountingCategoryGroup
 import com.example.data.model.AttachmentEntity
+import com.example.data.model.CustomLedgerCategory
 import com.example.data.model.LedgerCategory
+import com.example.data.model.LedgerCategoryResolver
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.LedgerType
+import com.example.data.model.PaymentEntity
 import com.example.data.model.PaymentMethod
 import java.util.Calendar
 import java.util.Locale
@@ -19,6 +22,11 @@ enum class CaisseTypeFilter(val labelFr: String) {
     TOUT("Tout"),
     MENSUALITES("Mensualités"),
     DEPENSES("Dépenses")
+}
+
+enum class CaisseMensualiteDateBasis(val labelFr: String, val shortLabelFr: String) {
+    CALENDRIER("Calendrier (mois payé)", "Calendrier"),
+    DATE_ENTREE("Date d'entrée", "Date d'entrée")
 }
 
 data class CaisseMonthGroup(
@@ -45,18 +53,20 @@ data class CaisseEntryRow(
     val entry: LedgerEntryEntity,
     val isIncome: Boolean,
     val category: LedgerCategory,
+    val isCustomCategory: Boolean,
     val tagLabel: String,
     val subtitle: String,
     val formattedAmount: String,
     val attachmentCount: Int
 )
 
-/** Groupe de catégories similaires (ex. Mensualités, Eau, Électricité) à l'intérieur d'un mois. */
+/** Groupe de catégories similaires (ex. Mensualités, Eau, Électricité ou catégorie personnalisée) à l'intérieur d'un mois. */
 data class CaisseCategoryGroupData(
     val groupKey: String,
     val categoryKey: String,
     val isIncome: Boolean,
     val category: LedgerCategory,
+    val isCustomCategory: Boolean,
     val label: String,
     val count: Int,
     val countLabel: String,
@@ -70,6 +80,7 @@ data class CaisseCategorySummaryItem(
     val categoryKey: String,
     val isIncome: Boolean,
     val category: LedgerCategory,
+    val isCustomCategory: Boolean,
     val label: String,
     val count: Int,
     val formattedTotal: String
@@ -103,15 +114,64 @@ data class CaisseDisplayModel(
     val periodIncomeCount: Int,
     val periodExpenseCount: Int,
     val periodCategorySummary: List<CaisseCategorySummaryItem>,
-    val availableMonths: List<String>
+    val availableMonths: List<String>,
+    val dateBasis: CaisseMensualiteDateBasis
 )
 
 object CaisseHelper {
 
+    private fun resolveEffectiveMonthKey(
+        entry: LedgerEntryEntity,
+        isMonthlyIncome: Boolean,
+        dateBasis: CaisseMensualiteDateBasis,
+        paymentsById: Map<String, PaymentEntity>,
+        cal: Calendar
+    ): Pair<String, Boolean> {
+        if (isMonthlyIncome && dateBasis == CaisseMensualiteDateBasis.CALENDRIER) {
+            val linkedId = entry.linkedPaymentSyncId
+            if (!linkedId.isNullOrBlank()) {
+                val pm = paymentsById[linkedId]?.periodMonth?.trim()
+                if (!pm.isNullOrBlank() && pm.matches(MONTH_KEY_REGEX)) {
+                    return pm to true
+                }
+            }
+        }
+        return monthKeyFast(cal, entry.entryDate) to false
+    }
+
+    private fun matchesPeriod(
+        monthKey: String,
+        entryDateMs: Long,
+        usesCalendarMonth: Boolean,
+        periodMode: CaissePeriodMode,
+        selectedMonthKey: String,
+        rangeStart: Long,
+        rangeEnd: Long
+    ): Boolean {
+        return when (periodMode) {
+            CaissePeriodMode.TOUS -> true
+            CaissePeriodMode.PAR_MOIS -> {
+                if (usesCalendarMonth) {
+                    monthKey == selectedMonthKey
+                } else {
+                    entryDateMs in rangeStart..rangeEnd
+                }
+            }
+            CaissePeriodMode.ENTRE_DATES -> {
+                if (usesCalendarMonth) {
+                    val mStart = DateHelper.startOfMonthMillis(monthKey)
+                    val mEnd = DateHelper.endOfMonthMillis(monthKey)
+                    mStart <= rangeEnd && mEnd >= rangeStart
+                } else {
+                    entryDateMs in rangeStart..rangeEnd
+                }
+            }
+        }
+    }
+
     /**
-     * Filtre les écritures de caisse (mensualités + dépenses uniquement) selon le mode de période
-     * et le type d'opération, puis les regroupe par mois du plus récent au plus ancien.
-     * Réutilise une unique instance Calendar pour minimiser les allocations mémoire.
+     * Filtre les écritures de caisse (mensualités + dépenses uniquement) selon le mode de période,
+     * la base de calcul (calendrier des mois payés ou date d'entrée) et le type d'opération.
      */
     fun buildCaisseReport(
         allLedgerEntries: List<LedgerEntryEntity>,
@@ -119,7 +179,9 @@ object CaisseHelper {
         selectedMonthKey: String,
         startDateMillis: Long,
         endDateMillis: Long,
-        typeFilter: CaisseTypeFilter
+        typeFilter: CaisseTypeFilter,
+        payments: List<PaymentEntity> = emptyList(),
+        dateBasis: CaisseMensualiteDateBasis = CaisseMensualiteDateBasis.DATE_ENTREE
     ): CaisseReport {
         val (rangeStart, rangeEnd) = when (periodMode) {
             CaissePeriodMode.TOUS -> Long.MIN_VALUE to Long.MAX_VALUE
@@ -129,6 +191,13 @@ object CaisseHelper {
                 val lo = minOf(startDateMillis, endDateMillis)
                 val hi = maxOf(startDateMillis, endDateMillis)
                 DateHelper.startOfDayMillis(lo) to DateHelper.endOfDayMillis(hi)
+            }
+        }
+
+        val paymentsById = HashMap<String, PaymentEntity>()
+        if (dateBasis == CaisseMensualiteDateBasis.CALENDRIER) {
+            for (p in payments) {
+                if (!p.isDeleted) paymentsById[p.syncId] = p
             }
         }
 
@@ -151,10 +220,11 @@ object CaisseHelper {
             }
             if (!matchesType) continue
 
-            val dateMs = entry.entryDate
-            if (dateMs < rangeStart || dateMs > rangeEnd) continue
+            val (mk, usesCalendar) = resolveEffectiveMonthKey(entry, isMonthlyIncome, dateBasis, paymentsById, cal)
+            if (!matchesPeriod(mk, entry.entryDate, usesCalendar, periodMode, selectedMonthKey, rangeStart, rangeEnd)) {
+                continue
+            }
 
-            val mk = monthKeyFast(cal, dateMs)
             buckets.getOrPut(mk) { ArrayList() }.add(entry)
             if (isExpense) totalExpense += entry.amount else totalIncome += entry.amount
             totalCount++
@@ -195,7 +265,10 @@ object CaisseHelper {
         selectedMonthKey: String,
         startDateMillis: Long,
         endDateMillis: Long,
-        typeFilter: CaisseTypeFilter
+        typeFilter: CaisseTypeFilter,
+        payments: List<PaymentEntity> = emptyList(),
+        dateBasis: CaisseMensualiteDateBasis = CaisseMensualiteDateBasis.DATE_ENTREE,
+        customCategories: List<CustomLedgerCategory> = emptyList()
     ): CaisseDisplayModel {
         val (rangeStart, rangeEnd) = when (periodMode) {
             CaissePeriodMode.TOUS -> Long.MIN_VALUE to Long.MAX_VALUE
@@ -208,6 +281,13 @@ object CaisseHelper {
             }
         }
 
+        val paymentsById = HashMap<String, PaymentEntity>()
+        if (dateBasis == CaisseMensualiteDateBasis.CALENDRIER) {
+            for (p in payments) {
+                if (!p.isDeleted) paymentsById[p.syncId] = p
+            }
+        }
+
         val attachCounts = HashMap<String, Int>()
         for (att in attachments) {
             if (!att.isDeleted && att.ownerType == "LEDGER") {
@@ -217,7 +297,7 @@ object CaisseHelper {
 
         val cal = Calendar.getInstance()
         val monthSet = HashSet<String>().apply { add(MonthUtils.currentMonthKey()) }
-        val buckets = HashMap<String, MutableList<LedgerEntryEntity>>()
+        val buckets = HashMap<String, MutableList<Triple<LedgerEntryEntity, String, Boolean>>>()
 
         // Totaux globaux de la caisse (toutes mensualités + toutes dépenses, indépendant du filtre)
         var globalIncome = 0.0
@@ -229,7 +309,7 @@ object CaisseHelper {
         var periodExpense = 0.0
         var periodIncomeCount = 0
         var periodExpenseCount = 0
-        val periodCategorySums = HashMap<String, Triple<LedgerCategory, Int, Double>>()
+        val periodCategorySums = HashMap<String, Triple<String, Int, Double>>()
 
         for (entry in allLedgerEntries) {
             if (entry.isDeleted) continue
@@ -237,21 +317,26 @@ object CaisseHelper {
             val isMonthlyIncome = !isExpense && entry.category == LedgerCategory.COTISATION.name
             if (!isExpense && !isMonthlyIncome) continue
 
-            val dateMs = entry.entryDate
-            val mk = monthKeyFast(cal, dateMs)
+            val (mk, usesCalendar) = resolveEffectiveMonthKey(entry, isMonthlyIncome, dateBasis, paymentsById, cal)
             monthSet.add(mk)
 
             if (isExpense) globalExpense += entry.amount else globalIncome += entry.amount
             globalCount++
 
-            if (dateMs < rangeStart || dateMs > rangeEnd) continue
+            if (!matchesPeriod(mk, entry.entryDate, usesCalendar, periodMode, selectedMonthKey, rangeStart, rangeEnd)) {
+                continue
+            }
 
             // Alimenter le récapitulatif de la période sélectionnée
-            val cat = LedgerCategory.fromName(entry.category)
-            val catKey = if (isMonthlyIncome) "MENSUALITES" else cat.name
+            val catKey = if (isMonthlyIncome) "MENSUALITES" else entry.category
+            val catLabel = if (isMonthlyIncome) {
+                "Mensualités"
+            } else {
+                LedgerCategoryResolver.labelFor(entry.category, customCategories)
+            }
             val prev = periodCategorySums[catKey]
             periodCategorySums[catKey] = Triple(
-                cat,
+                catLabel,
                 (prev?.second ?: 0) + 1,
                 (prev?.third ?: 0.0) + entry.amount
             )
@@ -271,31 +356,47 @@ object CaisseHelper {
             }
             if (!matchesType) continue
 
-            buckets.getOrPut(mk) { ArrayList() }.add(entry)
+            buckets.getOrPut(mk) { ArrayList() }.add(Triple(entry, mk, usesCalendar))
         }
 
         val sections = buckets.entries
             .sortedByDescending { it.key }
             .map { (monthKey, items) ->
-                items.sortByDescending { it.entryDate }
+                items.sortByDescending { it.first.entryDate }
                 var income = 0.0
                 var expense = 0.0
                 val catBuckets = LinkedHashMap<String, MutableList<CaisseEntryRow>>()
-                val rows = items.map { entry ->
+                val rows = items.map { (entry, effMonthKey, usesCalendar) ->
                     val isIncome = entry.type == LedgerType.RECETTE.name
                     if (isIncome) income += entry.amount else expense += entry.amount
-                    val cat = LedgerCategory.fromName(entry.category)
+                    val isCustom = !isIncome && LedgerCategoryResolver.isCustom(entry.category)
+                    val cat = LedgerCategoryResolver.builtInOrFallback(
+                        entry.category,
+                        if (isIncome) LedgerType.RECETTE else LedgerType.DEPENSE
+                    )
+                    val resolvedLabel = if (isIncome) {
+                        "Mensualité"
+                    } else {
+                        LedgerCategoryResolver.labelFor(entry.category, customCategories)
+                    }
                     val method = PaymentMethod.fromName(entry.method)
+                    val subtitle = if (usesCalendar) {
+                        val (yr, _) = MonthUtils.parseMonthKey(effMonthKey)
+                        "Mois payé : ${MonthUtils.formatMonthShort(effMonthKey)} $yr · ${method.labelFr}"
+                    } else {
+                        "${Formatters.dateShort(entry.entryDate)} · ${method.labelFr}"
+                    }
                     val row = CaisseEntryRow(
                         entry = entry,
                         isIncome = isIncome,
                         category = cat,
-                        tagLabel = if (isIncome) "Mensualité" else cat.labelFr,
-                        subtitle = "${Formatters.dateShort(entry.entryDate)} · ${method.labelFr}",
+                        isCustomCategory = isCustom,
+                        tagLabel = resolvedLabel,
+                        subtitle = subtitle,
                         formattedAmount = Formatters.signedMoney(entry.amount, isIncome, currency),
                         attachmentCount = attachCounts[entry.syncId] ?: 0
                     )
-                    val catKey = if (isIncome) "MENSUALITES" else cat.name
+                    val catKey = if (isIncome) "MENSUALITES" else entry.category
                     catBuckets.getOrPut(catKey) { ArrayList() }.add(row)
                     row
                 }
@@ -305,12 +406,18 @@ object CaisseHelper {
                     .map { (catKey, catRows) ->
                         val first = catRows.first()
                         val sum = catRows.sumOf { it.entry.amount }
+                        val groupLabel = if (first.isIncome) {
+                            "Mensualités"
+                        } else {
+                            LedgerCategoryResolver.labelFor(catKey, customCategories)
+                        }
                         CaisseCategoryGroupData(
                             groupKey = "cat_${monthKey}_$catKey",
                             categoryKey = catKey,
                             isIncome = first.isIncome,
                             category = first.category,
-                            label = if (first.isIncome) "Mensualités" else first.category.labelFr,
+                            isCustomCategory = first.isCustomCategory,
+                            label = groupLabel,
                             count = catRows.size,
                             countLabel = "${catRows.size} op.",
                             totalAmount = sum,
@@ -339,11 +446,16 @@ object CaisseHelper {
         val periodCategorySummary = periodCategorySums.entries
             .map { (catKey, triple) ->
                 val isIncome = catKey == "MENSUALITES"
+                val isCustom = !isIncome && LedgerCategoryResolver.isCustom(catKey)
                 CaisseCategorySummaryItem(
                     categoryKey = catKey,
                     isIncome = isIncome,
-                    category = triple.first,
-                    label = if (isIncome) "Mensualités" else triple.first.labelFr,
+                    category = LedgerCategoryResolver.builtInOrFallback(
+                        catKey,
+                        if (isIncome) LedgerType.RECETTE else LedgerType.DEPENSE
+                    ),
+                    isCustomCategory = isCustom,
+                    label = triple.first,
                     count = triple.second,
                     formattedTotal = Formatters.signedMoney(triple.third, isIncome, currency)
                 )
@@ -369,24 +481,39 @@ object CaisseHelper {
             periodIncomeCount = periodIncomeCount,
             periodExpenseCount = periodExpenseCount,
             periodCategorySummary = periodCategorySummary,
-            availableMonths = monthSet.sortedDescending()
+            availableMonths = monthSet.sortedDescending(),
+            dateBasis = dateBasis
         )
     }
 
     /** Retourne tous les mois présents dans les écritures de caisse (mensualités + dépenses), plus le mois courant. */
-    fun availableMonthKeys(allLedgerEntries: List<LedgerEntryEntity>): List<String> {
+    fun availableMonthKeys(
+        allLedgerEntries: List<LedgerEntryEntity>,
+        payments: List<PaymentEntity> = emptyList(),
+        dateBasis: CaisseMensualiteDateBasis = CaisseMensualiteDateBasis.DATE_ENTREE
+    ): List<String> {
         val cal = Calendar.getInstance()
+        val paymentsById = HashMap<String, PaymentEntity>()
+        if (dateBasis == CaisseMensualiteDateBasis.CALENDRIER) {
+            for (p in payments) {
+                if (!p.isDeleted) paymentsById[p.syncId] = p
+            }
+        }
         val set = HashSet<String>()
         set.add(MonthUtils.currentMonthKey())
         for (entry in allLedgerEntries) {
             if (entry.isDeleted) continue
-            val group = AccountingCategoryGroup.of(entry)
-            if (group == AccountingCategoryGroup.MENSUALITES || group == AccountingCategoryGroup.DEPENSES) {
-                set.add(monthKeyFast(cal, entry.entryDate))
+            val isExpense = entry.type == LedgerType.DEPENSE.name
+            val isMonthlyIncome = !isExpense && entry.category == LedgerCategory.COTISATION.name
+            if (isExpense || isMonthlyIncome) {
+                val (mk, _) = resolveEffectiveMonthKey(entry, isMonthlyIncome, dateBasis, paymentsById, cal)
+                set.add(mk)
             }
         }
         return set.sortedDescending()
     }
+
+    private val MONTH_KEY_REGEX = Regex("^\\d{4}-\\d{2}$")
 
     private fun monthKeyFast(cal: Calendar, millis: Long): String {
         cal.timeInMillis = millis

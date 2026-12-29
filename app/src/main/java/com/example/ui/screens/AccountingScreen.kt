@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.FilledTonalButton
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AccountingCategoryGroup
 import com.example.data.model.LedgerCategory
+import com.example.data.model.LedgerCategoryResolver
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.LedgerType
 import com.example.data.model.PaymentMethod
@@ -341,7 +343,12 @@ fun AccountingScreen(
             } else {
                 items(state.filteredLedgerEntries, key = { it.syncId }) { entry ->
                     val isIncome = entry.type == LedgerType.RECETTE.name
-                    val cat = LedgerCategory.fromName(entry.category)
+                    val isCustomCat = LedgerCategoryResolver.isCustom(entry.category)
+                    val cat = LedgerCategoryResolver.builtInOrFallback(
+                        entry.category,
+                        if (isIncome) LedgerType.RECETTE else LedgerType.DEPENSE
+                    )
+                    val catLabel = LedgerCategoryResolver.labelFor(entry.category, state.settings.customCategories)
                     val method = PaymentMethod.fromName(entry.method)
                     SyndicCard(
                         modifier = Modifier.fillMaxWidth(),
@@ -364,8 +371,8 @@ fun AccountingScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    categoryIcon(cat),
-                                    contentDescription = cat.labelFr,
+                                    if (isCustomCat) Icons.Rounded.Label else categoryIcon(cat),
+                                    contentDescription = catLabel,
                                     tint = if (isIncome) semantic.paid else semantic.overdue,
                                     modifier = Modifier.size(21.dp)
                                 )
@@ -379,7 +386,7 @@ fun AccountingScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${cat.labelFr} · ${method.labelFr} · ${Formatters.dateShort(entry.entryDate)}",
+                                    text = "$catLabel · ${method.labelFr} · ${Formatters.dateShort(entry.entryDate)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,

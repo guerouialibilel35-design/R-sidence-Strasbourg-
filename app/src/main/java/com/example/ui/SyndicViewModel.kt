@@ -13,11 +13,13 @@ import com.example.data.local.SyndicDatabase
 import com.example.data.model.AccountingCategoryGroup
 import com.example.data.model.AccountingFilter
 import com.example.data.model.AttachmentEntity
+import com.example.data.model.CustomLedgerCategory
 import com.example.data.model.ExtraAssessmentEntity
 import com.example.data.model.ExtraCategory
 import com.example.data.model.ExtraContributionEntity
 import com.example.data.model.ExtraUrgency
 import com.example.data.model.LedgerCategory
+import com.example.data.model.LedgerCategoryResolver
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.LedgerType
 import com.example.data.model.MonthStatus
@@ -845,11 +847,44 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             .onFailure { _toastMessage.tryEmit("Aucune application SMS disponible.") }
     }
 
+    fun addCustomCategory(label: String, type: LedgerType): String {
+        val current = uiState.value.settings.customCategories
+        val trimmed = label.trim()
+        val existingByLabel = current.firstOrNull {
+            it.type == type && it.label.equals(trimmed, ignoreCase = true)
+        }
+        if (existingByLabel != null) return existingByLabel.key
+        val key = LedgerCategoryResolver.createKey(
+            label = trimmed,
+            existingKeys = current.map { it.key }.toSet()
+        )
+        val updated = current + CustomLedgerCategory(key = key, label = trimmed, type = type)
+        viewModelScope.launch {
+            preferences.setCustomCategories(updated)
+            _toastMessage.tryEmit("Catégorie « $trimmed » ajoutée.")
+        }
+        return key
+    }
+
+    fun deleteCustomCategory(category: CustomLedgerCategory) {
+        val role = uiState.value.settings.userRole
+        if (role != UserRole.SYNDIC) {
+            _toastMessage.tryEmit("Action réservée à l'administrateur (Syndic).")
+            return
+        }
+        val current = uiState.value.settings.customCategories
+        val updated = current.filterNot { it.key == category.key }
+        viewModelScope.launch {
+            preferences.setCustomCategories(updated)
+            _toastMessage.tryEmit("Catégorie « ${category.label} » supprimée.")
+        }
+    }
+
     // --- Comptabilité ---
     fun saveLedgerEntry(
         existing: LedgerEntryEntity?,
         type: LedgerType,
-        category: LedgerCategory,
+        categoryKey: String,
         title: String,
         description: String,
         amount: Double,
@@ -865,7 +900,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             val saved = repository.saveLedgerEntry(
-                existing, type, category, title, description, amount, method, receiptRef, role, entryDateMillis
+                existing, type, categoryKey, title, description, amount, method, receiptRef, role, entryDateMillis
             )
             var attachedCount = 0
             for (uri in newAttachmentUris) {

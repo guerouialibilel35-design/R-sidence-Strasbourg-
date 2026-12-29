@@ -58,6 +58,93 @@ enum class LedgerCategory(val labelFr: String, val type: LedgerType) {
     }
 }
 
+data class CustomLedgerCategory(
+    val key: String,
+    val label: String,
+    val type: LedgerType
+)
+
+data class LedgerCategoryOption(
+    val key: String,
+    val label: String,
+    val type: LedgerType,
+    val isCustom: Boolean,
+    val builtIn: LedgerCategory? = null
+)
+
+object LedgerCategoryResolver {
+    const val CUSTOM_PREFIX = "CUSTOM_"
+
+    fun isCustom(key: String): Boolean = key.startsWith(CUSTOM_PREFIX)
+
+    fun createKey(label: String, existingKeys: Set<String> = emptySet()): String {
+        val normalized = java.text.Normalizer.normalize(label.trim(), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .uppercase(java.util.Locale.US)
+            .replace(Regex("[^A-Z0-9]+"), "_")
+            .trim('_')
+            .take(20)
+            .ifBlank { "CAT" }
+        var candidate = "${CUSTOM_PREFIX}$normalized"
+        var suffix = 2
+        while (candidate in existingKeys || LedgerCategory.entries.any { it.name == candidate }) {
+            candidate = "${CUSTOM_PREFIX}${normalized}_$suffix"
+            suffix++
+        }
+        return candidate
+    }
+
+    fun optionsFor(
+        type: LedgerType,
+        customCategories: List<CustomLedgerCategory>
+    ): List<LedgerCategoryOption> {
+        val builtIns = LedgerCategory.forType(type).map { cat ->
+            LedgerCategoryOption(
+                key = cat.name,
+                label = cat.labelFr,
+                type = type,
+                isCustom = false,
+                builtIn = cat
+            )
+        }
+        val customs = customCategories
+            .filter { it.type == type }
+            .map { cc ->
+                LedgerCategoryOption(
+                    key = cc.key,
+                    label = cc.label,
+                    type = type,
+                    isCustom = true,
+                    builtIn = null
+                )
+            }
+        return builtIns + customs
+    }
+
+    fun labelFor(
+        categoryKey: String,
+        customCategories: List<CustomLedgerCategory>
+    ): String {
+        LedgerCategory.entries.firstOrNull { it.name == categoryKey }?.let { return it.labelFr }
+        customCategories.firstOrNull { it.key == categoryKey }?.let { return it.label }
+        if (isCustom(categoryKey)) {
+            return categoryKey
+                .removePrefix(CUSTOM_PREFIX)
+                .replace('_', ' ')
+                .trim()
+                .lowercase(java.util.Locale.FRENCH)
+                .replaceFirstChar { it.titlecase(java.util.Locale.FRENCH) }
+                .ifBlank { "Autre catégorie" }
+        }
+        return LedgerCategory.AUTRE_DEPENSE.labelFr
+    }
+
+    fun builtInOrFallback(categoryKey: String, type: LedgerType = LedgerType.DEPENSE): LedgerCategory {
+        LedgerCategory.entries.firstOrNull { it.name == categoryKey }?.let { return it }
+        return if (type == LedgerType.RECETTE) LedgerCategory.AUTRE_RECETTE else LedgerCategory.AUTRE_DEPENSE
+    }
+}
+
 enum class UserRole(val labelFr: String, val shortLabel: String) {
     SYNDIC("Syndic", "Syndic"),
     GARDIEN("Gardien", "Gardien");

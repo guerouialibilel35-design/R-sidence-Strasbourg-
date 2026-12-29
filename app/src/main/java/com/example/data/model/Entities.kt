@@ -73,7 +73,7 @@ data class LedgerEntryEntity(
     val description: String = "",
     val amount: Double,
     val entryDate: Long = System.currentTimeMillis(),
-    val method: String = PaymentMethod.VIREMENT.name,
+    val method: String = PaymentMethod.ESPECES.name,
     val receiptRef: String = "",
     val recordedByRole: String = UserRole.SYNDIC.name,
     val linkedPaymentSyncId: String? = null,

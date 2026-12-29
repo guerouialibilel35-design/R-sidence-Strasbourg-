@@ -86,6 +86,7 @@ import com.example.ui.components.AdminPinUnlockDialog
 import com.example.ui.components.AttachmentPreviewDialog
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.EditPaymentDialog
+import com.example.ui.components.ManageCategoriesDialog
 import com.example.ui.components.RecordExtraContributionDialog
 import com.example.ui.components.RecordExtraInvoiceDialog
 import com.example.ui.components.RecordPaymentDialog
@@ -162,6 +163,7 @@ fun SyndicApp(viewModel: SyndicViewModel) {
     var pendingRoleChange by remember { mutableStateOf<UserRole?>(null) }
     var showAdminPinSetup by remember { mutableStateOf(false) }
     var showAccountingExport by remember { mutableStateOf(false) }
+    var showManageCategories by remember { mutableStateOf(false) }
 
     fun handleEditLedgerEntry(entry: LedgerEntryEntity) {
         val linkedId = entry.linkedPaymentSyncId
@@ -420,12 +422,15 @@ fun SyndicApp(viewModel: SyndicViewModel) {
 
                                     Routes.CAISSE -> CaisseScreen(
                                 ledgerEntries = state.ledgerEntries,
+                                payments = state.payments,
                                 attachments = state.attachments,
+                                customCategories = state.settings.customCategories,
                                 currency = state.settings.currencySymbol,
                                 isAdmin = state.settings.userRole == UserRole.SYNDIC,
                                 onAddEntry = { type -> showLedgerDialog = type to null },
                                 onEditEntry = ::handleEditLedgerEntry,
-                                onDeleteEntry = { deletingLedger = it }
+                                onDeleteEntry = { deletingLedger = it },
+                                onManageCategories = { showManageCategories = true }
                             )
 
                                     Routes.ACCOUNTING -> AccountingScreen(
@@ -698,11 +703,22 @@ fun SyndicApp(viewModel: SyndicViewModel) {
             currency = state.settings.currencySymbol,
             onDeleteExistingAttachment = { viewModel.deleteAttachment(it) },
             onPreviewAttachment = { previewAttachment = it },
+            customCategories = state.settings.customCategories,
+            onAddCustomCategory = viewModel::addCustomCategory,
             onDismiss = { showLedgerDialog = null },
-            onSave = { type, category, title, desc, amt, method, ref, newUris, entryDateMillis ->
-                viewModel.saveLedgerEntry(existing, type, category, title, desc, amt, method, ref, newUris, entryDateMillis)
+            onSave = { type, categoryKey, title, desc, amt, method, ref, newUris, entryDateMillis ->
+                viewModel.saveLedgerEntry(existing, type, categoryKey, title, desc, amt, method, ref, newUris, entryDateMillis)
                 showLedgerDialog = null
             }
+        )
+    }
+
+    if (showManageCategories) {
+        ManageCategoriesDialog(
+            customCategories = state.settings.customCategories,
+            onAddCategory = viewModel::addCustomCategory,
+            onDeleteCategory = viewModel::deleteCustomCategory,
+            onDismiss = { showManageCategories = false }
         )
     }
 

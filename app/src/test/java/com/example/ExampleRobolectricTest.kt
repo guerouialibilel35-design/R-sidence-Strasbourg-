@@ -572,6 +572,100 @@ class ExampleRobolectricTest {
     assertTrue(depOnlyModel.periodCount == 5)
     assertTrue(depOnlyModel.sections.first().categoryGroups.none { it.isIncome })
   }
+
+  @Test
+  fun `caisse calendar basis groups mensualites by periodMonth supports custom categories and defaults to especes`() {
+    // 1. Mode de paiement par défaut = Espèces
+    val defaultLedger = com.example.data.model.LedgerEntryEntity(title = "Test", amount = 50.0)
+    val defaultPayment = com.example.data.model.PaymentEntity(
+      residentSyncId = "r1", periodMonth = "2026-01", amountPaid = 50.0, expectedAmount = 50.0, receiptRef = "R1"
+    )
+    val defaultExtra = com.example.data.model.ExtraContributionEntity(
+      assessmentSyncId = "a1", residentSyncId = "r1", amountPaid = 50.0, receiptRef = "E1"
+    )
+    assertTrue(defaultLedger.method == com.example.data.model.PaymentMethod.ESPECES.name)
+    assertTrue(defaultPayment.method == com.example.data.model.PaymentMethod.ESPECES.name)
+    assertTrue(defaultExtra.method == com.example.data.model.PaymentMethod.ESPECES.name)
+
+    // 2. Catégories personnalisées
+    val key1 = com.example.data.model.LedgerCategoryResolver.createKey("Jardinage & Espaces verts")
+    val key2 = com.example.data.model.LedgerCategoryResolver.createKey("Jardinage & Espaces verts", setOf(key1))
+    assertTrue(key1.startsWith(com.example.data.model.LedgerCategoryResolver.CUSTOM_PREFIX))
+    assertTrue(key2 != key1)
+    val customCat = com.example.data.model.CustomLedgerCategory(
+      key = key1, label = "Jardinage", type = com.example.data.model.LedgerType.DEPENSE
+    )
+    assertTrue(com.example.data.model.LedgerCategoryResolver.labelFor(key1, listOf(customCat)) == "Jardinage")
+    assertTrue(
+      com.example.data.model.LedgerCategoryResolver.optionsFor(
+        com.example.data.model.LedgerType.DEPENSE, listOf(customCat)
+      ).any { it.key == key1 && it.isCustom && it.label == "Jardinage" }
+    )
+
+    // 3. Paiement de Janvier et Février saisis à la hâte en Avril 2026
+    val apr20 = com.example.util.DateHelper.parseIsoDateToMillis("2026-04-20")!!
+    val jan12 = com.example.util.DateHelper.parseIsoDateToMillis("2026-01-12")!!
+    val payments = listOf(
+      com.example.data.model.PaymentEntity(
+        syncId = "p-jan", residentSyncId = "r1", periodMonth = "2026-01",
+        amountPaid = 100.0, expectedAmount = 100.0, paymentDate = apr20, receiptRef = "R-JAN"
+      ),
+      com.example.data.model.PaymentEntity(
+        syncId = "p-feb", residentSyncId = "r1", periodMonth = "2026-02",
+        amountPaid = 100.0, expectedAmount = 100.0, paymentDate = apr20, receiptRef = "R-FEB"
+      )
+    )
+    val entries = listOf(
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "l-jan", type = "RECETTE", category = "COTISATION", title = "Cotisation A-101",
+        amount = 100.0, entryDate = apr20, linkedPaymentSyncId = "p-jan"
+      ),
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "l-feb", type = "RECETTE", category = "COTISATION", title = "Cotisation A-101",
+        amount = 100.0, entryDate = apr20, linkedPaymentSyncId = "p-feb"
+      ),
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "l-jardin", type = "DEPENSE", category = key1, title = "Taille des haies",
+        amount = 45.0, entryDate = jan12
+      )
+    )
+
+    // En mode CALENDRIER, Janvier contient la mensualité de Janvier (bien que saisie en Avril) + la dépense Jardinage
+    val calJan = com.example.util.CaisseHelper.buildDisplayModel(
+      allLedgerEntries = entries,
+      attachments = emptyList(),
+      currency = "€",
+      periodMode = com.example.util.CaissePeriodMode.PAR_MOIS,
+      selectedMonthKey = "2026-01",
+      startDateMillis = jan12,
+      endDateMillis = apr20,
+      typeFilter = com.example.util.CaisseTypeFilter.TOUT,
+      payments = payments,
+      dateBasis = com.example.util.CaisseMensualiteDateBasis.CALENDRIER,
+      customCategories = listOf(customCat)
+    )
+    assertTrue("Expected 2 ops in Jan (calendar basis), got ${calJan.periodCount}", calJan.periodCount == 2)
+    assertTrue(calJan.periodIncomeCount == 1 && calJan.periodExpenseCount == 1)
+    assertTrue(calJan.periodCategorySummary.any { it.label == "Jardinage" && it.isCustomCategory })
+    assertTrue(calJan.sections.first().categoryGroups.any { it.label == "Jardinage" })
+    assertTrue(calJan.sections.first().rows.any { it.subtitle.contains("Mois payé") })
+
+    // En mode DATE_ENTREE, Janvier ne contient que la dépense Jardinage (pas les mensualités saisies en Avril)
+    val entryJan = com.example.util.CaisseHelper.buildDisplayModel(
+      allLedgerEntries = entries,
+      attachments = emptyList(),
+      currency = "€",
+      periodMode = com.example.util.CaissePeriodMode.PAR_MOIS,
+      selectedMonthKey = "2026-01",
+      startDateMillis = jan12,
+      endDateMillis = apr20,
+      typeFilter = com.example.util.CaisseTypeFilter.TOUT,
+      payments = payments,
+      dateBasis = com.example.util.CaisseMensualiteDateBasis.DATE_ENTREE,
+      customCategories = listOf(customCat)
+    )
+    assertTrue(entryJan.periodCount == 1 && entryJan.periodIncomeCount == 0 && entryJan.periodExpenseCount == 1)
+  }
 }
 
 

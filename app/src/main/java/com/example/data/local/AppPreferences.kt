@@ -11,10 +11,14 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.CustomLedgerCategory
+import com.example.data.model.LedgerType
 import com.example.data.model.SyncTransport
 import com.example.data.model.UserRole
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "syndicpro_prefs")
 
@@ -36,7 +40,8 @@ data class AppSettings(
     val hasSeededOnce: Boolean = false,
     val adminPinHash: String = "",
     val adminPinSalt: String = "",
-    val adminPinUpdatedAt: Long = 0L
+    val adminPinUpdatedAt: Long = 0L,
+    val customCategories: List<CustomLedgerCategory> = emptyList()
 ) {
     val isRoleLockEnabled: Boolean
         get() = adminPinHash.isNotBlank() && adminPinSalt.isNotBlank()
@@ -63,6 +68,7 @@ class AppPreferences(private val context: Context) {
         val ADMIN_PIN_HASH = stringPreferencesKey("admin_pin_hash")
         val ADMIN_PIN_SALT = stringPreferencesKey("admin_pin_salt")
         val ADMIN_PIN_UPDATED_AT = longPreferencesKey("admin_pin_updated_at")
+        val CUSTOM_CATEGORIES_JSON = stringPreferencesKey("custom_categories_json")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -84,7 +90,8 @@ class AppPreferences(private val context: Context) {
             hasSeededOnce = prefs[Keys.HAS_SEEDED_ONCE] ?: false,
             adminPinHash = prefs[Keys.ADMIN_PIN_HASH] ?: "",
             adminPinSalt = prefs[Keys.ADMIN_PIN_SALT] ?: "",
-            adminPinUpdatedAt = prefs[Keys.ADMIN_PIN_UPDATED_AT] ?: 0L
+            adminPinUpdatedAt = prefs[Keys.ADMIN_PIN_UPDATED_AT] ?: 0L,
+            customCategories = decodeCustomCategories(prefs[Keys.CUSTOM_CATEGORIES_JSON])
         )
     }
 
@@ -157,5 +164,49 @@ class AppPreferences(private val context: Context) {
             it[Keys.ADMIN_PIN_SALT] = ""
             it[Keys.ADMIN_PIN_UPDATED_AT] = updatedAt
         }
+    }
+
+    suspend fun setCustomCategories(categories: List<CustomLedgerCategory>) {
+        context.dataStore.edit {
+            it[Keys.CUSTOM_CATEGORIES_JSON] = encodeCustomCategories(categories)
+        }
+    }
+
+    private fun encodeCustomCategories(categories: List<CustomLedgerCategory>): String {
+        val arr = JSONArray()
+        categories.forEach { cat ->
+            arr.put(
+                JSONObject().apply {
+                    put("key", cat.key)
+                    put("label", cat.label)
+                    put("type", cat.type.name)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeCustomCategories(raw: String?): List<CustomLedgerCategory> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val key = obj.optString("key").trim()
+                    val label = obj.optString("label").trim()
+                    val typeName = obj.optString("type").trim()
+                    if (key.isNotEmpty() && label.isNotEmpty()) {
+                        add(
+                            CustomLedgerCategory(
+                                key = key,
+                                label = label,
+                                type = LedgerType.fromName(typeName)
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 }

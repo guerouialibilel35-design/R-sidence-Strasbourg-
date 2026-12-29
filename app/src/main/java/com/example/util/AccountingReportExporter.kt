@@ -16,10 +16,12 @@ import android.net.Uri
 import android.util.Base64
 import androidx.core.content.FileProvider
 import com.example.data.model.AccountingCategoryGroup
+import com.example.data.model.CustomLedgerCategory
 import com.example.data.model.ExtraAssessmentEntity
 import com.example.data.model.ExtraCategory
 import com.example.data.model.ExtraUrgency
 import com.example.data.model.LedgerCategory
+import com.example.data.model.LedgerCategoryResolver
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.LedgerType
 import com.example.data.model.PaymentEntity
@@ -237,7 +239,8 @@ data class ReportDataset(
     val groupedOtherRows: List<GroupedFinancialRow>,
     val groupedExpenseRows: List<GroupedFinancialRow>,
     val groupedPaymentsRows: List<GroupedFinancialRow>,
-    val groupedArrearsRows: List<GroupedFinancialRow>
+    val groupedArrearsRows: List<GroupedFinancialRow>,
+    val customCategories: List<CustomLedgerCategory> = emptyList()
 ) {
     val selectedIncomeEntries: List<LedgerEntryEntity>
         get() = buildList {
@@ -449,7 +452,7 @@ object AccountingReportExporter {
                     .sortedBy { it.label }
 
                 ReportGrouping.BY_CATEGORY -> entries
-                    .groupBy { LedgerCategory.fromName(it.category).labelFr }
+                    .groupBy { LedgerCategoryResolver.labelFor(it.category, state.settings.customCategories) }
                     .map { (cat, list) ->
                         GroupedFinancialRow(cat, "${list.size} opération(s)", list.size, list.sumOf { it.amount })
                     }
@@ -566,7 +569,8 @@ object AccountingReportExporter {
             groupedOtherRows = groupLedger(allOtherInc, "Total autres recettes"),
             groupedExpenseRows = groupLedger(allExpenses, "Total dépenses"),
             groupedPaymentsRows = groupedPayments,
-            groupedArrearsRows = groupedArrears
+            groupedArrearsRows = groupedArrears,
+            customCategories = state.settings.customCategories
         )
     }
 
@@ -797,7 +801,7 @@ object AccountingReportExporter {
                     val cols = buildList {
                         add(displayDateFmt.format(Date(e.entryDate)))
                         add(e.title)
-                        add(LedgerCategory.fromName(e.category).labelFr)
+                        add(LedgerCategoryResolver.labelFor(e.category, dataset.customCategories))
                         add(PaymentMethod.fromName(e.method).labelFr)
                         if (opt.includeReceiptRefs) add(e.receiptRef)
                         add(csvNumberFmt.format(e.amount))
@@ -1117,7 +1121,7 @@ object AccountingReportExporter {
                         append(textCell(displayDateFmt.format(Date(e.entryDate))))
                         append(textCell(grp))
                         append(textCell(e.title))
-                        append(textCell(LedgerCategory.fromName(e.category).labelFr))
+                        append(textCell(LedgerCategoryResolver.labelFor(e.category, dataset.customCategories)))
                         append(textCell(PaymentMethod.fromName(e.method).labelFr))
                         if (opt.includeReceiptRefs) append(textCell(e.receiptRef))
                         append(numCell(e.amount))
@@ -1160,7 +1164,7 @@ object AccountingReportExporter {
                     val r = buildString {
                         append(textCell(displayDateFmt.format(Date(e.entryDate))))
                         append(textCell(e.title))
-                        append(textCell(LedgerCategory.fromName(e.category).labelFr))
+                        append(textCell(LedgerCategoryResolver.labelFor(e.category, dataset.customCategories)))
                         append(textCell(PaymentMethod.fromName(e.method).labelFr))
                         if (opt.includeReceiptRefs) append(textCell(e.receiptRef))
                         append(numCell(e.amount))
@@ -1817,7 +1821,7 @@ object AccountingReportExporter {
                     val vals = buildList {
                         add(displayDateFmt.format(Date(e.entryDate)))
                         add(labelTitle)
-                        add(LedgerCategory.fromName(e.category).labelFr)
+                        add(LedgerCategoryResolver.labelFor(e.category, dataset.customCategories))
                         add(PaymentMethod.fromName(e.method).labelFr)
                         if (opt.includeReceiptRefs) add(e.receiptRef.ifBlank { "—" })
                         add((if (isIncome) "+" else "-") + money(e.amount))

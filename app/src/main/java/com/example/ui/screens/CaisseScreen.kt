@@ -31,9 +31,11 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EditCalendar
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PointOfSale
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -62,8 +64,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AttachmentEntity
+import com.example.data.model.CustomLedgerCategory
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.LedgerType
+import com.example.data.model.PaymentEntity
 import com.example.ui.components.CompactTag
 import com.example.ui.components.DateFieldRow
 import com.example.ui.components.EmptyStateView
@@ -75,6 +79,7 @@ import com.example.util.CaisseCategoryGroupData
 import com.example.util.CaisseDisplayModel
 import com.example.util.CaisseEntryRow
 import com.example.util.CaisseHelper
+import com.example.util.CaisseMensualiteDateBasis
 import com.example.util.CaisseMonthSectionData
 import com.example.util.CaissePeriodMode
 import com.example.util.CaisseTypeFilter
@@ -96,12 +101,15 @@ private val MonthCardMiddleShape = RoundedCornerShape(0.dp)
 @Composable
 fun CaisseScreen(
     ledgerEntries: List<LedgerEntryEntity>,
+    payments: List<PaymentEntity>,
     attachments: List<AttachmentEntity>,
+    customCategories: List<CustomLedgerCategory>,
     currency: String,
     isAdmin: Boolean,
     onAddEntry: (LedgerType) -> Unit,
     onEditEntry: (LedgerEntryEntity) -> Unit,
     onDeleteEntry: (LedgerEntryEntity) -> Unit,
+    onManageCategories: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val currentMonth = remember { MonthUtils.currentMonthKey() }
@@ -115,14 +123,18 @@ fun CaisseScreen(
     var startDateMillis by rememberSaveable { mutableLongStateOf(defaultStartMs) }
     var endDateMillis by rememberSaveable { mutableLongStateOf(defaultEndMs) }
     var typeFilterName by rememberSaveable { mutableStateOf(CaisseTypeFilter.TOUT.name) }
+    var dateBasisName by rememberSaveable { mutableStateOf(CaisseMensualiteDateBasis.CALENDRIER.name) }
     var groupByCategory by rememberSaveable { mutableStateOf(true) }
 
     val periodMode = CaissePeriodMode.entries.firstOrNull { it.name == periodModeName } ?: CaissePeriodMode.TOUS
     val typeFilter = CaisseTypeFilter.entries.firstOrNull { it.name == typeFilterName } ?: CaisseTypeFilter.TOUT
+    val dateBasis = CaisseMensualiteDateBasis.entries.firstOrNull { it.name == dateBasisName }
+        ?: CaisseMensualiteDateBasis.CALENDRIER
 
     // Calcul + pré-formatage en une seule passe (Calendar réutilisé, thread-safe avec Formatters)
     val displayModel = remember(
-        ledgerEntries, attachments, currency, periodMode, selectedMonthKey, startDateMillis, endDateMillis, typeFilter
+        ledgerEntries, payments, attachments, customCategories, currency,
+        periodMode, selectedMonthKey, startDateMillis, endDateMillis, typeFilter, dateBasis
     ) {
         CaisseHelper.buildDisplayModel(
             allLedgerEntries = ledgerEntries,
@@ -132,7 +144,10 @@ fun CaisseScreen(
             selectedMonthKey = selectedMonthKey,
             startDateMillis = startDateMillis,
             endDateMillis = endDateMillis,
-            typeFilter = typeFilter
+            typeFilter = typeFilter,
+            payments = payments,
+            dateBasis = dateBasis,
+            customCategories = customCategories
         )
     }
 
@@ -245,12 +260,14 @@ fun CaisseScreen(
             item(key = "caisse_period_filters", contentType = "filters") {
                 CaissePeriodFilterCard(
                     periodMode = periodMode,
+                    dateBasis = dateBasis,
                     selectedMonthKey = selectedMonthKey,
                     currentMonth = currentMonth,
                     availableMonths = displayModel.availableMonths,
                     startDateMillis = startDateMillis,
                     endDateMillis = endDateMillis,
                     onSelectMode = { periodModeName = it.name },
+                    onSelectDateBasis = { dateBasisName = it.name },
                     onSelectMonth = { selectedMonthKey = it },
                     onStartDateChange = { picked ->
                         startDateMillis = picked
@@ -264,7 +281,7 @@ fun CaisseScreen(
                 )
             }
 
-            // Filtres type d'opération + regroupement par catégorie
+            // Filtres type d'opération + regroupement par catégorie + gestion des catégories
             item(key = "caisse_type_filters", contentType = "type_chips") {
                 Row(
                     modifier = Modifier
@@ -292,6 +309,16 @@ fun CaisseScreen(
                             } else null,
                             label = { Text(tf.labelFr, maxLines = 1) },
                             modifier = Modifier.testTag("caisse_type_${tf.name.lowercase()}")
+                        )
+                    }
+                    if (isAdmin) {
+                        AssistChip(
+                            onClick = onManageCategories,
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Catégories", maxLines = 1) },
+                            modifier = Modifier.testTag("caisse_manage_categories_chip")
                         )
                     }
                 }
@@ -563,6 +590,15 @@ private fun CaisseSelectedPeriodRecapCard(
                     contentColor = CaisseMidTeal
                 )
             }
+            Text(
+                text = if (model.dateBasis == CaisseMensualiteDateBasis.CALENDRIER) {
+                    "Mensualités calculées selon le calendrier de paiement (mois payés)"
+                } else {
+                    "Mensualités calculées selon la date d'entrée"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -612,7 +648,11 @@ private fun CaisseSelectedPeriodRecapCard(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(
-                                        imageVector = if (catItem.isIncome) Icons.Rounded.ArrowDownward else categoryIcon(catItem.category),
+                                        imageVector = when {
+                                            catItem.isIncome -> Icons.Rounded.ArrowDownward
+                                            catItem.isCustomCategory -> Icons.Rounded.Label
+                                            else -> categoryIcon(catItem.category)
+                                        },
                                         contentDescription = catItem.label,
                                         tint = if (catItem.isIncome) semantic.paid else semantic.overdue,
                                         modifier = Modifier.size(16.dp)
@@ -642,12 +682,14 @@ private fun CaisseSelectedPeriodRecapCard(
 @Composable
 private fun CaissePeriodFilterCard(
     periodMode: CaissePeriodMode,
+    dateBasis: CaisseMensualiteDateBasis,
     selectedMonthKey: String,
     currentMonth: String,
     availableMonths: List<String>,
     startDateMillis: Long,
     endDateMillis: Long,
     onSelectMode: (CaissePeriodMode) -> Unit,
+    onSelectDateBasis: (CaisseMensualiteDateBasis) -> Unit,
     onSelectMonth: (String) -> Unit,
     onStartDateChange: (Long) -> Unit,
     onEndDateChange: (Long) -> Unit,
@@ -692,6 +734,34 @@ private fun CaissePeriodFilterCard(
                         label = { Text(mode.labelFr, maxLines = 1) },
                         modifier = Modifier.testTag("caisse_mode_${mode.name.lowercase()}")
                     )
+                }
+            }
+
+            // Base de calcul des mensualités (calendrier des mois payés vs date d'entrée)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Calcul des mensualités par :",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CaisseMensualiteDateBasis.entries.forEach { basis ->
+                        val selected = dateBasis == basis
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectDateBasis(basis) },
+                            leadingIcon = if (selected) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            label = { Text(basis.labelFr, maxLines = 1) },
+                            modifier = Modifier.testTag("caisse_basis_${basis.name.lowercase()}")
+                        )
+                    }
                 }
             }
 
@@ -928,7 +998,11 @@ private fun CaisseCategoryHeaderItem(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (group.isIncome) Icons.Rounded.ArrowDownward else categoryIcon(group.category),
+                        imageVector = when {
+                            group.isIncome -> Icons.Rounded.ArrowDownward
+                            group.isCustomCategory -> Icons.Rounded.Label
+                            else -> categoryIcon(group.category)
+                        },
                         contentDescription = group.label,
                         tint = tintFg,
                         modifier = Modifier.size(18.dp)
@@ -1015,8 +1089,12 @@ private fun CaisseEntryRowItem(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (isIncome) Icons.Rounded.ArrowDownward else categoryIcon(row.category),
-                        contentDescription = row.category.labelFr,
+                        imageVector = when {
+                            isIncome -> Icons.Rounded.ArrowDownward
+                            row.isCustomCategory -> Icons.Rounded.Label
+                            else -> categoryIcon(row.category)
+                        },
+                        contentDescription = row.tagLabel,
                         tint = if (isIncome) semantic.paid else semantic.overdue,
                         modifier = Modifier.size(if (indented) 16.dp else 19.dp)
                     )

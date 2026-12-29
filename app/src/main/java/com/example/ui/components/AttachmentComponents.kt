@@ -338,6 +338,8 @@ fun GoogleCloudBackupCard(
     val scope = rememberCoroutineScope()
     val semantic = LocalSyndicColors.current
     var isSigningIn by remember { mutableStateOf(false) }
+    var authErrorMessage by remember { mutableStateOf<String?>(null) }
+    var showAlternativeSignIn by remember { mutableStateOf(false) }
 
     SyndicCard(modifier = modifier.fillMaxWidth()) {
         Column(
@@ -390,23 +392,47 @@ fun GoogleCloudBackupCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                authErrorMessage?.let { err ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth().testTag("google_sign_in_error_box")
+                    ) {
+                        Text(
+                            text = err,
+                            modifier = Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
                 Button(
                     onClick = {
                         isSigningIn = true
+                        authErrorMessage = null
                         CloudAuthHelper.onGoogleSignInClicked(
                             context = context,
                             scope = scope,
                             onAuthSuccess = { user ->
                                 isSigningIn = false
+                                authErrorMessage = null
+                                showAlternativeSignIn = false
                                 onSignedIn(user)
                             },
                             onAuthError = { msg ->
                                 isSigningIn = false
+                                authErrorMessage = msg
+                                showAlternativeSignIn = true
                                 onAuthError(msg)
                             },
-                            onAuthCancelled = {
+                            onAuthCancelled = { hint ->
                                 isSigningIn = false
-                            }
+                                if (!hint.isNullOrBlank()) {
+                                    authErrorMessage = hint
+                                    showAlternativeSignIn = true
+                                }
+                            },
+                            useAlternativeOption = false
                         )
                     },
                     enabled = !isSigningIn,
@@ -424,6 +450,40 @@ fun GoogleCloudBackupCard(
                         Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Se connecter avec Google")
+                    }
+                }
+                if (showAlternativeSignIn) {
+                    OutlinedButton(
+                        onClick = {
+                            isSigningIn = true
+                            authErrorMessage = null
+                            CloudAuthHelper.onGoogleSignInClicked(
+                                context = context,
+                                scope = scope,
+                                onAuthSuccess = { user ->
+                                    isSigningIn = false
+                                    authErrorMessage = null
+                                    showAlternativeSignIn = false
+                                    onSignedIn(user)
+                                },
+                                onAuthError = { msg ->
+                                    isSigningIn = false
+                                    authErrorMessage = msg
+                                    onAuthError(msg)
+                                },
+                                onAuthCancelled = { hint ->
+                                    isSigningIn = false
+                                    if (!hint.isNullOrBlank()) {
+                                        authErrorMessage = hint
+                                    }
+                                },
+                                useAlternativeOption = true
+                            )
+                        },
+                        enabled = !isSigningIn,
+                        modifier = Modifier.fillMaxWidth().testTag("google_sign_in_alt_button")
+                    ) {
+                        Text("Essayer la méthode alternative")
                     }
                 }
             } else {

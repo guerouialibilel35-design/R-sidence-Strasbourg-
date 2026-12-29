@@ -3,26 +3,33 @@ package com.example.cloud
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
+import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -115,6 +122,26 @@ object CloudAuthHelper {
 
     fun isFirebaseReady(context: Context): Boolean = firebaseReadinessError(context) == null
 
+    fun getInstalledApkSha1(context: Context): String? {
+        return runCatching {
+            val pm = context.packageManager
+            val pkg = context.packageName
+            val sigBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+                val signingInfo = info.signingInfo ?: return null
+                if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners.firstOrNull()?.toByteArray()
+                } else {
+                    signingInfo.signingCertificateHistory.firstOrNull()?.toByteArray()
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES).signatures?.firstOrNull()?.toByteArray()
+            } ?: return null
+            MessageDigest.getInstance("SHA-1").digest(sigBytes).joinToString(":") { "%02X".format(it) }
+        }.getOrNull()
+    }
+
     private fun resolveWebClientId(context: Context): String? {
         return try {
             val resId = context.resources.getIdentifier(
@@ -126,6 +153,21 @@ object CloudAuthHelper {
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun isLikelyConfigOrAuthErrorInCancellation(message: String): Boolean {
+        val m = message.lowercase()
+        val errorHints = listOf(
+            "28444", "28436", "developer", "reauth", "authorized", "caller",
+            "signature", "mismatch", "oauth", "not set up", "not allowed",
+            "[10]", "10:", "[16]", "16:", "client", "configuration"
+        )
+        return errorHints.any { m.contains(it) }
+    }
+
+    private fun formatSha1Hint(context: Context): String {
+        val sha1 = getInstalledApkSha1(context) ?: return ""
+        return "\nSHA-1 de cet APK : $sha1"
     }
 
     fun attemptAutoSignIn(
@@ -186,7 +228,8 @@ object CloudAuthHelper {
         scope: CoroutineScope,
         onAuthSuccess: (FirebaseUser) -> Unit,
         onAuthError: (String) -> Unit,
-        onAuthCancelled: () -> Unit = {}
+        onAuthCancelled: (String?) -> Unit = {},
+        useAlternativeOption: Boolean = false
     ) {
         val activity = context.findActivity() ?: run {
             onAuthError("Impossible de lancer la connexion Google sans contexte d'activité.")
@@ -201,16 +244,34 @@ object CloudAuthHelper {
             return
         }
         val credentialManager = CredentialManager.create(context)
-        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+        val option = if (useAlternativeOption) {
+            GetGoogleIdOption.Builder()
+                .setFilterByAuthorizedAccounts(false)
+                .setServerClientId(clientId)
+                .setAutoSelectEnabled(false)
+                .build()
+        } else {
+            GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+        }
         val request = GetCredentialRequest.Builder()
-            .addCredentialOption(signInOption)
+            .addCredentialOption(option)
             .build()
 
         scope.launch {
             try {
                 val cred = credentialManager.getCredential(activity, request).credential
-                if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                    val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                if (cred !is CustomCredential || cred.type != TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                    onAuthError("Type d'identifiant Google inattendu (${cred.type}).")
+                    return@launch
+                }
+                val token = try {
+                    GoogleIdTokenCredential.createFrom(cred.data).idToken
+                } catch (e: GoogleIdTokenParsingException) {
+                    Log.e(TAG, "Failed parsing Google ID token", e)
+                    onAuthError("Jeton Google illisible : ${e.localizedMessage ?: "format invalide"}.")
+                    return@launch
+                }
+                try {
                     val result = Firebase.auth.signInWithCredential(
                         GoogleAuthProvider.getCredential(token, null)
                     ).await()
@@ -218,17 +279,58 @@ object CloudAuthHelper {
                     if (user != null) {
                         onAuthSuccess(user)
                     } else {
-                        onAuthError("Compte Google introuvable après connexion.")
+                        onAuthError("Compte Google introuvable après validation Firebase.")
                     }
-                } else {
-                    onAuthError("Type d'identifiant Google inattendu.")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: FirebaseNetworkException) {
+                    Log.e(TAG, "Firebase network error during sign-in", e)
+                    onAuthError("Erreur réseau lors de la connexion Google. Vérifiez votre connexion Internet.")
+                } catch (e: FirebaseAuthException) {
+                    Log.e(TAG, "Firebase auth error: ${e.errorCode}", e)
+                    val detail = when (e.errorCode) {
+                        "ERROR_OPERATION_NOT_ALLOWED" ->
+                            "La connexion Google n'est pas activée dans Firebase Authentication."
+                        "ERROR_INVALID_CREDENTIAL" ->
+                            "Identifiant Google refusé par Firebase (vérifiez la configuration OAuth / SHA-1)."
+                        "ERROR_USER_DISABLED" ->
+                            "Ce compte Google est désactivé sur Firebase."
+                        else -> e.localizedMessage ?: e.errorCode
+                    }
+                    onAuthError("$detail (${e.errorCode})${formatSha1Hint(context)}")
                 }
             } catch (e: GetCredentialCancellationException) {
-                Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-                onAuthCancelled()
+                val rawMsg = e.message.orEmpty()
+                Log.w(TAG, "Google Sign-In flow cancelled or dismissed: $rawMsg", e)
+                if (isLikelyConfigOrAuthErrorInCancellation(rawMsg)) {
+                    onAuthError(
+                        "Google a refusé la connexion après sélection du compte ($rawMsg). " +
+                            "Vérifiez que l'empreinte SHA-1 de cet APK est bien enregistrée dans Firebase." +
+                            formatSha1Hint(context)
+                    )
+                } else {
+                    onAuthCancelled(
+                        "Connexion interrompue après sélection du compte. Si cela se répète, essayez la méthode alternative." +
+                            formatSha1Hint(context)
+                    )
+                }
             } catch (e: NoCredentialException) {
                 Log.w(TAG, "No Google credential available: ${e.message}", e)
-                onAuthError("Aucun compte Google disponible sur cet appareil ou empreinte SHA-1 non reconnue.")
+                onAuthError(
+                    "Aucun compte Google disponible ou signature APK non reconnue par Google Play." +
+                        formatSha1Hint(context)
+                )
+            } catch (e: GetCredentialException) {
+                Log.e(TAG, "Credential Manager error: ${e.type} - ${e.message}", e)
+                val msg = e.message.orEmpty()
+                val friendly = when {
+                    msg.contains("28444") || msg.contains("10:") || msg.contains("DEVELOPER_ERROR", ignoreCase = true) ->
+                        "Signature APK ou configuration OAuth non reconnue par Google ($msg)."
+                    msg.contains("16:") || msg.contains("reauth", ignoreCase = true) ->
+                        "Échec de réauthentification du compte Google sur l'appareil ($msg)."
+                    else -> "Erreur Google (${e.type}) : ${msg.ifBlank { "connexion impossible." }}"
+                }
+                onAuthError(friendly + formatSha1Hint(context))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -236,10 +338,10 @@ object CloudAuthHelper {
                 val msg = e.localizedMessage.orEmpty()
                 val friendly = when {
                     msg.contains("10:") || msg.contains("DEVELOPER_ERROR", ignoreCase = true) ->
-                        "Signature APK non reconnue par Google (SHA-1 différent). Utilisez le debug.keystore du projet."
-                    else -> msg.ifBlank { "Échec de connexion au compte Google." }
+                        "Signature APK non reconnue par Google (SHA-1 différent)."
+                    else -> msg.ifBlank { "Échec de connexion au compte Google (${e.javaClass.simpleName})." }
                 }
-                onAuthError(friendly)
+                onAuthError(friendly + formatSha1Hint(context))
             }
         }
     }

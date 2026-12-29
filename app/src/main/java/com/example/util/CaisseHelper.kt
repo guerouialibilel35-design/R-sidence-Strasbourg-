@@ -51,6 +51,30 @@ data class CaisseEntryRow(
     val attachmentCount: Int
 )
 
+/** Groupe de catégories similaires (ex. Mensualités, Eau, Électricité) à l'intérieur d'un mois. */
+data class CaisseCategoryGroupData(
+    val groupKey: String,
+    val categoryKey: String,
+    val isIncome: Boolean,
+    val category: LedgerCategory,
+    val label: String,
+    val count: Int,
+    val countLabel: String,
+    val totalAmount: Double,
+    val formattedTotal: String,
+    val rows: List<CaisseEntryRow>
+)
+
+/** Ligne synthétique pour le récapitulatif du mois / de la période sélectionnée. */
+data class CaisseCategorySummaryItem(
+    val categoryKey: String,
+    val isIncome: Boolean,
+    val category: LedgerCategory,
+    val label: String,
+    val count: Int,
+    val formattedTotal: String
+)
+
 data class CaisseMonthSectionData(
     val monthKey: String,
     val monthLabel: String,
@@ -59,15 +83,26 @@ data class CaisseMonthSectionData(
     val expenseLabel: String,
     val balanceLabel: String,
     val isBalancePositive: Boolean,
-    val rows: List<CaisseEntryRow>
+    val rows: List<CaisseEntryRow>,
+    val categoryGroups: List<CaisseCategoryGroupData>
 )
 
 data class CaisseDisplayModel(
     val sections: List<CaisseMonthSectionData>,
-    val totalIncomeLabel: String,
-    val totalExpenseLabel: String,
-    val netBalanceLabel: String,
-    val totalCount: Int,
+    // Soldes globaux de la caisse (toujours affichés dans la carte principale)
+    val globalIncomeLabel: String,
+    val globalExpenseLabel: String,
+    val globalNetBalanceLabel: String,
+    val globalTotalCount: Int,
+    // Détail uniquement sur la période / le mois sélectionné
+    val periodIncomeLabel: String,
+    val periodExpenseLabel: String,
+    val periodNetBalanceLabel: String,
+    val periodIsPositive: Boolean,
+    val periodCount: Int,
+    val periodIncomeCount: Int,
+    val periodExpenseCount: Int,
+    val periodCategorySummary: List<CaisseCategorySummaryItem>,
     val availableMonths: List<String>
 )
 
@@ -151,7 +186,7 @@ object CaisseHelper {
         )
     }
 
-    /** Construit en une seule passe le modèle prêt à afficher (chaînes pré-formatées + compteurs O(1)). */
+    /** Construit en une seule passe le modèle prêt à afficher (soldes globaux, récap période, regroupements par catégorie). */
     fun buildDisplayModel(
         allLedgerEntries: List<LedgerEntryEntity>,
         attachments: List<AttachmentEntity>,
@@ -162,14 +197,16 @@ object CaisseHelper {
         endDateMillis: Long,
         typeFilter: CaisseTypeFilter
     ): CaisseDisplayModel {
-        val report = buildCaisseReport(
-            allLedgerEntries = allLedgerEntries,
-            periodMode = periodMode,
-            selectedMonthKey = selectedMonthKey,
-            startDateMillis = startDateMillis,
-            endDateMillis = endDateMillis,
-            typeFilter = typeFilter
-        )
+        val (rangeStart, rangeEnd) = when (periodMode) {
+            CaissePeriodMode.TOUS -> Long.MIN_VALUE to Long.MAX_VALUE
+            CaissePeriodMode.PAR_MOIS ->
+                DateHelper.startOfMonthMillis(selectedMonthKey) to DateHelper.endOfMonthMillis(selectedMonthKey)
+            CaissePeriodMode.ENTRE_DATES -> {
+                val lo = minOf(startDateMillis, endDateMillis)
+                val hi = maxOf(startDateMillis, endDateMillis)
+                DateHelper.startOfDayMillis(lo) to DateHelper.endOfDayMillis(hi)
+            }
+        }
 
         val attachCounts = HashMap<String, Int>()
         for (att in attachments) {
@@ -178,40 +215,161 @@ object CaisseHelper {
             }
         }
 
-        val sections = report.monthGroups.map { group ->
-            val rows = group.entries.map { entry ->
-                val isIncome = entry.type == LedgerType.RECETTE.name
-                val cat = LedgerCategory.fromName(entry.category)
-                val method = PaymentMethod.fromName(entry.method)
-                CaisseEntryRow(
-                    entry = entry,
-                    isIncome = isIncome,
-                    category = cat,
-                    tagLabel = if (isIncome) "Mensualité" else cat.labelFr,
-                    subtitle = "${Formatters.dateShort(entry.entryDate)} · ${method.labelFr}",
-                    formattedAmount = Formatters.signedMoney(entry.amount, isIncome, currency),
-                    attachmentCount = attachCounts[entry.syncId] ?: 0
+        val cal = Calendar.getInstance()
+        val monthSet = HashSet<String>().apply { add(MonthUtils.currentMonthKey()) }
+        val buckets = HashMap<String, MutableList<LedgerEntryEntity>>()
+
+        // Totaux globaux de la caisse (toutes mensualités + toutes dépenses, indépendant du filtre)
+        var globalIncome = 0.0
+        var globalExpense = 0.0
+        var globalCount = 0
+
+        // Totaux strictement sur la période / le mois sélectionné (toutes catégories caisse de la période)
+        var periodIncome = 0.0
+        var periodExpense = 0.0
+        var periodIncomeCount = 0
+        var periodExpenseCount = 0
+        val periodCategorySums = HashMap<String, Triple<LedgerCategory, Int, Double>>()
+
+        for (entry in allLedgerEntries) {
+            if (entry.isDeleted) continue
+            val isExpense = entry.type == LedgerType.DEPENSE.name
+            val isMonthlyIncome = !isExpense && entry.category == LedgerCategory.COTISATION.name
+            if (!isExpense && !isMonthlyIncome) continue
+
+            val dateMs = entry.entryDate
+            val mk = monthKeyFast(cal, dateMs)
+            monthSet.add(mk)
+
+            if (isExpense) globalExpense += entry.amount else globalIncome += entry.amount
+            globalCount++
+
+            if (dateMs < rangeStart || dateMs > rangeEnd) continue
+
+            // Alimenter le récapitulatif de la période sélectionnée
+            val cat = LedgerCategory.fromName(entry.category)
+            val catKey = if (isMonthlyIncome) "MENSUALITES" else cat.name
+            val prev = periodCategorySums[catKey]
+            periodCategorySums[catKey] = Triple(
+                cat,
+                (prev?.second ?: 0) + 1,
+                (prev?.third ?: 0.0) + entry.amount
+            )
+            if (isExpense) {
+                periodExpense += entry.amount
+                periodExpenseCount++
+            } else {
+                periodIncome += entry.amount
+                periodIncomeCount++
+            }
+
+            // Appliquer le filtre de type pour la liste affichée
+            val matchesType = when (typeFilter) {
+                CaisseTypeFilter.TOUT -> true
+                CaisseTypeFilter.MENSUALITES -> isMonthlyIncome
+                CaisseTypeFilter.DEPENSES -> isExpense
+            }
+            if (!matchesType) continue
+
+            buckets.getOrPut(mk) { ArrayList() }.add(entry)
+        }
+
+        val sections = buckets.entries
+            .sortedByDescending { it.key }
+            .map { (monthKey, items) ->
+                items.sortByDescending { it.entryDate }
+                var income = 0.0
+                var expense = 0.0
+                val catBuckets = LinkedHashMap<String, MutableList<CaisseEntryRow>>()
+                val rows = items.map { entry ->
+                    val isIncome = entry.type == LedgerType.RECETTE.name
+                    if (isIncome) income += entry.amount else expense += entry.amount
+                    val cat = LedgerCategory.fromName(entry.category)
+                    val method = PaymentMethod.fromName(entry.method)
+                    val row = CaisseEntryRow(
+                        entry = entry,
+                        isIncome = isIncome,
+                        category = cat,
+                        tagLabel = if (isIncome) "Mensualité" else cat.labelFr,
+                        subtitle = "${Formatters.dateShort(entry.entryDate)} · ${method.labelFr}",
+                        formattedAmount = Formatters.signedMoney(entry.amount, isIncome, currency),
+                        attachmentCount = attachCounts[entry.syncId] ?: 0
+                    )
+                    val catKey = if (isIncome) "MENSUALITES" else cat.name
+                    catBuckets.getOrPut(catKey) { ArrayList() }.add(row)
+                    row
+                }
+
+                // Trier : Mensualités en premier, puis catégories de dépenses par montant décroissant
+                val categoryGroups = catBuckets.entries
+                    .map { (catKey, catRows) ->
+                        val first = catRows.first()
+                        val sum = catRows.sumOf { it.entry.amount }
+                        CaisseCategoryGroupData(
+                            groupKey = "cat_${monthKey}_$catKey",
+                            categoryKey = catKey,
+                            isIncome = first.isIncome,
+                            category = first.category,
+                            label = if (first.isIncome) "Mensualités" else first.category.labelFr,
+                            count = catRows.size,
+                            countLabel = "${catRows.size} op.",
+                            totalAmount = sum,
+                            formattedTotal = Formatters.signedMoney(sum, first.isIncome, currency),
+                            rows = catRows
+                        )
+                    }
+                    .sortedWith(
+                        compareByDescending<CaisseCategoryGroupData> { it.isIncome }
+                            .thenByDescending { it.totalAmount }
+                    )
+
+                CaisseMonthSectionData(
+                    monthKey = monthKey,
+                    monthLabel = MonthUtils.formatMonthLabel(monthKey),
+                    countLabel = "${items.size} op.",
+                    incomeLabel = Formatters.signedMoney(income, isIncome = true, currency = currency),
+                    expenseLabel = Formatters.signedMoney(expense, isIncome = false, currency = currency),
+                    balanceLabel = Formatters.money(income - expense, currency),
+                    isBalancePositive = (income - expense) >= 0.0,
+                    rows = rows,
+                    categoryGroups = categoryGroups
                 )
             }
-            CaisseMonthSectionData(
-                monthKey = group.monthKey,
-                monthLabel = group.monthLabel,
-                countLabel = "${group.entries.size} op.",
-                incomeLabel = Formatters.signedMoney(group.totalIncome, isIncome = true, currency = currency),
-                expenseLabel = Formatters.signedMoney(group.totalExpense, isIncome = false, currency = currency),
-                balanceLabel = Formatters.money(group.netBalance, currency),
-                isBalancePositive = group.netBalance >= 0.0,
-                rows = rows
+
+        val periodCategorySummary = periodCategorySums.entries
+            .map { (catKey, triple) ->
+                val isIncome = catKey == "MENSUALITES"
+                CaisseCategorySummaryItem(
+                    categoryKey = catKey,
+                    isIncome = isIncome,
+                    category = triple.first,
+                    label = if (isIncome) "Mensualités" else triple.first.labelFr,
+                    count = triple.second,
+                    formattedTotal = Formatters.signedMoney(triple.third, isIncome, currency)
+                )
+            }
+            .sortedWith(
+                compareByDescending<CaisseCategorySummaryItem> { it.isIncome }
+                    .thenByDescending { it.count }
             )
-        }
+
+        val periodBalance = periodIncome - periodExpense
 
         return CaisseDisplayModel(
             sections = sections,
-            totalIncomeLabel = Formatters.signedMoney(report.totalIncome, isIncome = true, currency = currency),
-            totalExpenseLabel = Formatters.signedMoney(report.totalExpense, isIncome = false, currency = currency),
-            netBalanceLabel = Formatters.money(report.netBalance, currency),
-            totalCount = report.totalCount,
-            availableMonths = availableMonthKeys(allLedgerEntries)
+            globalIncomeLabel = Formatters.signedMoney(globalIncome, isIncome = true, currency = currency),
+            globalExpenseLabel = Formatters.signedMoney(globalExpense, isIncome = false, currency = currency),
+            globalNetBalanceLabel = Formatters.money(globalIncome - globalExpense, currency),
+            globalTotalCount = globalCount,
+            periodIncomeLabel = Formatters.signedMoney(periodIncome, isIncome = true, currency = currency),
+            periodExpenseLabel = Formatters.signedMoney(periodExpense, isIncome = false, currency = currency),
+            periodNetBalanceLabel = Formatters.money(periodBalance, currency),
+            periodIsPositive = periodBalance >= 0.0,
+            periodCount = periodIncomeCount + periodExpenseCount,
+            periodIncomeCount = periodIncomeCount,
+            periodExpenseCount = periodExpenseCount,
+            periodCategorySummary = periodCategorySummary,
+            availableMonths = monthSet.sortedDescending()
         )
     }
 

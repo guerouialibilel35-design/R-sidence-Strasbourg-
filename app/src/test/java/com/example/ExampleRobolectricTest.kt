@@ -470,5 +470,108 @@ class ExampleRobolectricTest {
     )
     assertTrue(rangeExpReport.totalCount == 1 && rangeExpReport.totalExpense == 55.0 && rangeExpReport.totalIncome == 0.0)
   }
+
+  @Test
+  fun `caisse display model separates global totals from selected month recap and groups categories`() {
+    val jan10 = com.example.util.DateHelper.parseIsoDateToMillis("2026-01-10")!!
+    val jan15 = com.example.util.DateHelper.parseIsoDateToMillis("2026-01-15")!!
+    val jan20 = com.example.util.DateHelper.parseIsoDateToMillis("2026-01-20")!!
+    val feb05 = com.example.util.DateHelper.parseIsoDateToMillis("2026-02-05")!!
+    val entries = listOf(
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "m1", type = "RECETTE", category = "COTISATION", title = "Mensualité A-101",
+        amount = 100.0, entryDate = jan10
+      ),
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "m2", type = "RECETTE", category = "COTISATION", title = "Mensualité A-102",
+        amount = 120.0, entryDate = jan15
+      ),
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "e1", type = "DEPENSE", category = "EAU", title = "Eau 1",
+        amount = 30.0, entryDate = jan10
+      ),
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "e2", type = "DEPENSE", category = "EAU", title = "Eau 2",
+        amount = 20.0, entryDate = jan20
+      ),
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "e3", type = "DEPENSE", category = "ELECTRICITE", title = "Électricité",
+        amount = 60.0, entryDate = jan15
+      ),
+      // Février 2026 (inclus dans le global, exclu du récap Janvier)
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "m3", type = "RECETTE", category = "COTISATION", title = "Mensualité B-201",
+        amount = 150.0, entryDate = feb05
+      ),
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "e4", type = "DEPENSE", category = "ENTRETIEN", title = "Entretien",
+        amount = 40.0, entryDate = feb05
+      ),
+      // Extra exclu de la caisse
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "x1", type = "RECETTE", category = "COTISATION_EXTRA", title = "Extra",
+        amount = 999.0, entryDate = jan15
+      )
+    )
+
+    val model = com.example.util.CaisseHelper.buildDisplayModel(
+      allLedgerEntries = entries,
+      attachments = emptyList(),
+      currency = "€",
+      periodMode = com.example.util.CaissePeriodMode.PAR_MOIS,
+      selectedMonthKey = "2026-01",
+      startDateMillis = jan10,
+      endDateMillis = feb05,
+      typeFilter = com.example.util.CaisseTypeFilter.TOUT
+    )
+
+    // Global = toutes les opérations caisse (Janv + Févr = 7, hors Extra)
+    assertTrue("Expected globalTotalCount=7, got ${model.globalTotalCount}", model.globalTotalCount == 7)
+    assertTrue(model.globalIncomeLabel == com.example.util.Formatters.signedMoney(370.0, true, "€"))
+    assertTrue(model.globalExpenseLabel == com.example.util.Formatters.signedMoney(150.0, false, "€"))
+    assertTrue(model.globalNetBalanceLabel == com.example.util.Formatters.money(220.0, "€"))
+
+    // Période sélectionnée = Janvier uniquement (5 opérations : 2 entrées, 3 sorties)
+    assertTrue(model.periodCount == 5)
+    assertTrue(model.periodIncomeCount == 2)
+    assertTrue(model.periodExpenseCount == 3)
+    assertTrue(model.periodIncomeLabel == com.example.util.Formatters.signedMoney(220.0, true, "€"))
+    assertTrue(model.periodExpenseLabel == com.example.util.Formatters.signedMoney(110.0, false, "€"))
+    assertTrue(model.periodNetBalanceLabel == com.example.util.Formatters.money(110.0, "€"))
+    assertTrue(model.periodIsPositive)
+
+    // Résumé par catégorie sur le mois sélectionné (Mensualités d'abord, puis par nombre desc)
+    assertTrue(
+      "Unexpected summary keys: ${model.periodCategorySummary.map { it.categoryKey }}",
+      model.periodCategorySummary.map { it.categoryKey } == listOf("MENSUALITES", "EAU", "ELECTRICITE")
+    )
+    assertTrue(model.periodCategorySummary.first().count == 2)
+
+    // Regroupement par catégorie dans la section mensuelle (Mensualités d'abord, puis montant desc)
+    assertTrue(model.sections.size == 1)
+    val groups = model.sections.first().categoryGroups
+    assertTrue(
+      "Unexpected group order: ${groups.map { it.categoryKey }}",
+      groups.map { it.categoryKey } == listOf("MENSUALITES", "ELECTRICITE", "EAU")
+    )
+    assertTrue(groups[0].label == "Mensualités" && groups[0].count == 2 && groups[0].rows.size == 2)
+    assertTrue(groups[2].count == 2 && groups[2].totalAmount == 50.0)
+
+    // Le filtre Dépenses ne change pas le global ni le récapitulatif du mois, seulement les sections affichées
+    val depOnlyModel = com.example.util.CaisseHelper.buildDisplayModel(
+      allLedgerEntries = entries,
+      attachments = emptyList(),
+      currency = "€",
+      periodMode = com.example.util.CaissePeriodMode.PAR_MOIS,
+      selectedMonthKey = "2026-01",
+      startDateMillis = jan10,
+      endDateMillis = feb05,
+      typeFilter = com.example.util.CaisseTypeFilter.DEPENSES
+    )
+    assertTrue(depOnlyModel.globalTotalCount == 7)
+    assertTrue(depOnlyModel.periodCount == 5)
+    assertTrue(depOnlyModel.sections.first().categoryGroups.none { it.isIncome })
+  }
 }
+
 

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EditCalendar
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material3.FilterChip
@@ -70,6 +71,7 @@ import com.example.ui.components.SyndicCard
 import com.example.ui.components.categoryIcon
 import com.example.ui.theme.LocalSyndicColors
 import com.example.ui.theme.MonoAmountStyle
+import com.example.util.CaisseCategoryGroupData
 import com.example.util.CaisseDisplayModel
 import com.example.util.CaisseEntryRow
 import com.example.util.CaisseHelper
@@ -113,6 +115,7 @@ fun CaisseScreen(
     var startDateMillis by rememberSaveable { mutableLongStateOf(defaultStartMs) }
     var endDateMillis by rememberSaveable { mutableLongStateOf(defaultEndMs) }
     var typeFilterName by rememberSaveable { mutableStateOf(CaisseTypeFilter.TOUT.name) }
+    var groupByCategory by rememberSaveable { mutableStateOf(true) }
 
     val periodMode = CaissePeriodMode.entries.firstOrNull { it.name == periodModeName } ?: CaissePeriodMode.TOUS
     val typeFilter = CaisseTypeFilter.entries.firstOrNull { it.name == typeFilterName } ?: CaisseTypeFilter.TOUT
@@ -133,7 +136,8 @@ fun CaisseScreen(
         )
     }
 
-    val expandedStates = remember { mutableStateMapOf<String, Boolean>() }
+    val expandedMonths = remember { mutableStateMapOf<String, Boolean>() }
+    val expandedCategories = remember { mutableStateMapOf<String, Boolean>() }
 
     val periodSubtitle = remember(periodMode, selectedMonthKey, startDateMillis, endDateMillis) {
         when (periodMode) {
@@ -204,13 +208,37 @@ fun CaisseScreen(
                 }
             }
 
-            // Carte héro Solde Caisse
+            // Carte héro : solde global actuel de la caisse (toujours visible)
             item(key = "caisse_hero", contentType = "hero") {
                 CaisseHeroCard(
-                    periodSubtitle = periodSubtitle,
                     model = displayModel,
                     modifier = Modifier.padding(bottom = 12.dp)
                 )
+            }
+
+            // Récapitulatif argent STRICTEMENT du mois ou de la période sélectionnée, juste sous le solde global
+            if (periodMode != CaissePeriodMode.TOUS) {
+                item(key = "caisse_selected_period_recap", contentType = "period_recap") {
+                    CaisseSelectedPeriodRecapCard(
+                        title = if (periodMode == CaissePeriodMode.PAR_MOIS) {
+                            "Récapitulatif · $periodSubtitle"
+                        } else {
+                            "Récapitulatif période · $periodSubtitle"
+                        },
+                        model = displayModel,
+                        onSelectCategoryKey = { catKey ->
+                            if (groupByCategory) {
+                                displayModel.sections.forEach { sec ->
+                                    expandedMonths[sec.monthKey] = true
+                                    sec.categoryGroups.firstOrNull { it.categoryKey == catKey }?.let { grp ->
+                                        expandedCategories[grp.groupKey] = !(expandedCategories[grp.groupKey] ?: false)
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    )
+                }
             }
 
             // Bloc filtres période (Tous / Par mois / Entre 2 dates)
@@ -236,7 +264,7 @@ fun CaisseScreen(
                 )
             }
 
-            // Filtres type d'opération (Tout / Mensualités / Dépenses)
+            // Filtres type d'opération + regroupement par catégorie
             item(key = "caisse_type_filters", contentType = "type_chips") {
                 Row(
                     modifier = Modifier
@@ -245,6 +273,15 @@ fun CaisseScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    FilterChip(
+                        selected = groupByCategory,
+                        onClick = { groupByCategory = !groupByCategory },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text("Par catégorie", maxLines = 1) },
+                        modifier = Modifier.testTag("caisse_group_by_category_chip")
+                    )
                     CaisseTypeFilter.entries.forEach { tf ->
                         val selected = typeFilter == tf
                         FilterChip(
@@ -270,33 +307,72 @@ fun CaisseScreen(
                 }
             } else {
                 displayModel.sections.forEachIndexed { groupIdx, section ->
-                    val defaultExpanded = groupIdx == 0 || periodMode != CaissePeriodMode.TOUS
-                    val isExpanded = expandedStates[section.monthKey] ?: defaultExpanded
+                    val defaultMonthExpanded = groupIdx == 0 || periodMode != CaissePeriodMode.TOUS
+                    val isMonthExpanded = expandedMonths[section.monthKey] ?: defaultMonthExpanded
 
                     item(key = "hdr_${section.monthKey}", contentType = "month_header") {
                         CaisseMonthHeaderItem(
                             section = section,
-                            expanded = isExpanded,
+                            expanded = isMonthExpanded,
                             onToggleExpand = {
-                                expandedStates[section.monthKey] = !isExpanded
+                                expandedMonths[section.monthKey] = !isMonthExpanded
                             }
                         )
                     }
 
-                    if (isExpanded) {
-                        itemsIndexed(
-                            items = section.rows,
-                            key = { _, row -> row.entry.syncId },
-                            contentType = { _, _ -> "caisse_row" }
-                        ) { idx, row ->
-                            val isLast = idx == section.rows.lastIndex
-                            CaisseEntryRowItem(
-                                row = row,
-                                isAdmin = isAdmin,
-                                isLast = isLast,
-                                onEdit = { onEditEntry(row.entry) },
-                                onDelete = { onDeleteEntry(row.entry) }
-                            )
+                    if (isMonthExpanded) {
+                        if (groupByCategory) {
+                            section.categoryGroups.forEachIndexed { catIdx, catGroup ->
+                                // Par défaut : Mensualités réduites (car souvent nombreuses), petites catégories de dépenses ouvertes
+                                val defaultCatExpanded = !catGroup.isIncome && catGroup.count <= 2
+                                val isCatExpanded = expandedCategories[catGroup.groupKey] ?: defaultCatExpanded
+                                val isLastCategory = catIdx == section.categoryGroups.lastIndex
+
+                                item(key = catGroup.groupKey, contentType = "category_header") {
+                                    CaisseCategoryHeaderItem(
+                                        group = catGroup,
+                                        expanded = isCatExpanded,
+                                        isBottomRounded = isLastCategory && !isCatExpanded,
+                                        onToggleExpand = {
+                                            expandedCategories[catGroup.groupKey] = !isCatExpanded
+                                        }
+                                    )
+                                }
+
+                                if (isCatExpanded) {
+                                    itemsIndexed(
+                                        items = catGroup.rows,
+                                        key = { _, row -> row.entry.syncId },
+                                        contentType = { _, _ -> "caisse_row" }
+                                    ) { rowIdx, row ->
+                                        val isLastInMonth = isLastCategory && rowIdx == catGroup.rows.lastIndex
+                                        CaisseEntryRowItem(
+                                            row = row,
+                                            isAdmin = isAdmin,
+                                            isLast = isLastInMonth,
+                                            indented = true,
+                                            onEdit = { onEditEntry(row.entry) },
+                                            onDelete = { onDeleteEntry(row.entry) }
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            itemsIndexed(
+                                items = section.rows,
+                                key = { _, row -> row.entry.syncId },
+                                contentType = { _, _ -> "caisse_row" }
+                            ) { idx, row ->
+                                val isLast = idx == section.rows.lastIndex
+                                CaisseEntryRowItem(
+                                    row = row,
+                                    isAdmin = isAdmin,
+                                    isLast = isLast,
+                                    indented = false,
+                                    onEdit = { onEditEntry(row.entry) },
+                                    onDelete = { onDeleteEntry(row.entry) }
+                                )
+                            }
                         }
                     }
 
@@ -339,7 +415,6 @@ fun CaisseScreen(
 
 @Composable
 private fun CaisseHeroCard(
-    periodSubtitle: String,
     model: CaisseDisplayModel,
     modifier: Modifier = Modifier
 ) {
@@ -361,7 +436,7 @@ private fun CaisseHeroCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "SOLDE CAISSE · ${periodSubtitle.uppercase()}",
+                        text = "SOLDE CAISSE GLOBAL · TOUT L'HISTORIQUE",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.8f),
                         maxLines = 1,
@@ -373,7 +448,7 @@ private fun CaisseHeroCard(
                         color = Color.White.copy(alpha = 0.18f)
                     ) {
                         Text(
-                            text = "${model.totalCount} op.",
+                            text = "${model.globalTotalCount} op.",
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = Color.White
@@ -382,7 +457,7 @@ private fun CaisseHeroCard(
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = model.netBalanceLabel,
+                    text = model.globalNetBalanceLabel,
                     style = MonoAmountStyle.copy(fontSize = 30.sp),
                     color = Color.White
                 )
@@ -411,7 +486,7 @@ private fun CaisseHeroCard(
                             )
                         }
                         Text(
-                            text = model.totalIncomeLabel,
+                            text = model.globalIncomeLabel,
                             style = MonoAmountStyle.copy(fontSize = 15.sp),
                             color = CaisseIncomeTint
                         )
@@ -436,10 +511,127 @@ private fun CaisseHeroCard(
                             )
                         }
                         Text(
-                            text = model.totalExpenseLabel,
+                            text = model.globalExpenseLabel,
                             style = MonoAmountStyle.copy(fontSize = 15.sp),
                             color = CaisseExpenseTint
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Carte affichée directement sous le solde global pour détailler l'argent uniquement du mois ou de la période sélectionnée. */
+@Composable
+private fun CaisseSelectedPeriodRecapCard(
+    title: String,
+    model: CaisseDisplayModel,
+    onSelectCategoryKey: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val semantic = LocalSyndicColors.current
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("caisse_selected_period_recap"),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.5.dp, CaisseMidTeal.copy(alpha = 0.45f)),
+        tonalElevation = 1.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = CaisseMidTeal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                CompactTag(
+                    text = "${model.periodCount} op.",
+                    containerColor = CaisseMidTeal.copy(alpha = 0.12f),
+                    contentColor = CaisseMidTeal
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MonthStatPill(
+                    label = "Entrées (${model.periodIncomeCount})",
+                    value = model.periodIncomeLabel,
+                    color = semantic.paid,
+                    containerColor = semantic.paidContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.weight(1f)
+                )
+                MonthStatPill(
+                    label = "Sorties (${model.periodExpenseCount})",
+                    value = model.periodExpenseLabel,
+                    color = semantic.overdue,
+                    containerColor = semantic.overdueContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.weight(1f)
+                )
+                MonthStatPill(
+                    label = "Solde",
+                    value = model.periodNetBalanceLabel,
+                    color = if (model.periodIsPositive) CaisseMidTeal else semantic.overdue,
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (model.periodCategorySummary.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    model.periodCategorySummary.forEach { catItem ->
+                        Surface(
+                            onClick = { onSelectCategoryKey(catItem.categoryKey) },
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color.Transparent,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = if (catItem.isIncome) Icons.Rounded.ArrowDownward else categoryIcon(catItem.category),
+                                        contentDescription = catItem.label,
+                                        tint = if (catItem.isIncome) semantic.paid else semantic.overdue,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "${catItem.label} (${catItem.count})",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = catItem.formattedTotal,
+                                    style = MonoAmountStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                                    color = if (catItem.isIncome) semantic.income else semantic.expense
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -697,11 +889,93 @@ private fun CaisseMonthHeaderItem(
     }
 }
 
+/** En-tête de catégorie cliquable pour réduire/déplier les lignes similaires (ex. toutes les mensualités du mois). */
+@Composable
+private fun CaisseCategoryHeaderItem(
+    group: CaisseCategoryGroupData,
+    expanded: Boolean,
+    isBottomRounded: Boolean,
+    onToggleExpand: () -> Unit
+) {
+    val semantic = LocalSyndicColors.current
+    val shape = if (isBottomRounded) MonthCardBottomShape else MonthCardMiddleShape
+    val tintBg = if (group.isIncome) semantic.paidContainer.copy(alpha = 0.4f)
+    else semantic.overdueContainer.copy(alpha = 0.32f)
+    val tintFg = if (group.isIncome) semantic.paid else semantic.overdue
+
+    Surface(
+        onClick = onToggleExpand,
+        shape = shape,
+        color = tintBg,
+        border = if (isBottomRounded) BorderStroke(1.dp, semantic.cardBorder) else null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("caisse_cat_header_${group.groupKey}")
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (group.isIncome) Icons.Rounded.ArrowDownward else categoryIcon(group.category),
+                        contentDescription = group.label,
+                        tint = tintFg,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = group.label,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${group.countLabel} · ${if (expanded) "Appuyer pour réduire" else "Appuyer pour détailler"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+                Text(
+                    text = group.formattedTotal,
+                    style = MonoAmountStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                    color = if (group.isIncome) semantic.income else semantic.expense,
+                    maxLines = 1
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Réduire ${group.label}" else "Déplier ${group.label}",
+                    tint = tintFg
+                )
+            }
+            if (!isBottomRounded) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun CaisseEntryRowItem(
     row: CaisseEntryRow,
     isAdmin: Boolean,
     isLast: Boolean,
+    indented: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -724,14 +998,19 @@ private fun CaisseEntryRowItem(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = if (isAdmin) 4.dp else 14.dp, top = 11.dp, bottom = 11.dp),
+                    .padding(
+                        start = if (indented) 26.dp else 14.dp,
+                        end = if (isAdmin) 4.dp else 14.dp,
+                        top = 10.dp,
+                        bottom = 10.dp
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .size(if (indented) 32.dp else 38.dp)
+                        .clip(RoundedCornerShape(if (indented) 8.dp else 10.dp))
                         .background(if (isIncome) semantic.paidContainer else semantic.overdueContainer),
                     contentAlignment = Alignment.Center
                 ) {
@@ -739,7 +1018,7 @@ private fun CaisseEntryRowItem(
                         imageVector = if (isIncome) Icons.Rounded.ArrowDownward else categoryIcon(row.category),
                         contentDescription = row.category.labelFr,
                         tint = if (isIncome) semantic.paid else semantic.overdue,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(if (indented) 16.dp else 19.dp)
                     )
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -770,21 +1049,25 @@ private fun CaisseEntryRowItem(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = row.tagLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isIncome) semantic.paid else semantic.overdue,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (row.attachmentCount > 0) {
-                            Text(
-                                text = "· 📎 ${row.attachmentCount}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
-                            )
+                    if (!indented || row.attachmentCount > 0) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (!indented) {
+                                Text(
+                                    text = row.tagLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isIncome) semantic.paid else semantic.overdue,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (row.attachmentCount > 0) {
+                                Text(
+                                    text = "📎 ${row.attachmentCount}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -823,19 +1106,21 @@ private fun MonthStatPill(
     label: String,
     value: String,
     color: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surface
 ) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surface
+        color = containerColor
     ) {
         Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = value,

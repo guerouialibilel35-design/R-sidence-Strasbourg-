@@ -666,6 +666,25 @@ class ExampleRobolectricTest {
     )
     assertTrue(entryJan.periodCount == 1 && entryJan.periodIncomeCount == 0 && entryJan.periodExpenseCount == 1)
   }
+
+  @Test
+  fun `saved title helper deduplicates case insensitively and preserves recency`() {
+    val merged = com.example.data.local.SavedTitleHelper.merge(
+      persisted = listOf("Facture eau", "  ", "Jardinage", "facture EAU"),
+      fromRecords = listOf("jardinage", "Électricité", "Nettoyage escaliers")
+    )
+    assertTrue(merged == listOf("Facture eau", "Jardinage", "Électricité", "Nettoyage escaliers"))
+
+    val prepended = com.example.data.local.SavedTitleHelper.prepend(merged, "  électricité ")
+    assertTrue(prepended == listOf("électricité", "Facture eau", "Jardinage", "Nettoyage escaliers"))
+
+    val capped = com.example.data.local.SavedTitleHelper.merge(
+      persisted = (1..70).map { "Titre $it" },
+      fromRecords = emptyList(),
+      maxCount = 5
+    )
+    assertTrue(capped.size == 5 && capped.first() == "Titre 1")
+  }
 }
 
 

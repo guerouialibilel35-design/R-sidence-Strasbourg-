@@ -100,6 +100,7 @@ import com.example.ui.screens.ResidentsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SyncScreen
 import com.example.ui.screens.TenantHistoryScreen
+import com.example.data.local.SavedTitleHelper
 import com.example.util.MonthUtils
 import com.example.util.NotificationHelper
 
@@ -603,11 +604,23 @@ fun SyndicApp(viewModel: SyndicViewModel) {
     }
 
     if (showAddExtraDialog) {
+        val extraSavedTitles = remember(state.settings.savedExtraTitles, state.extraSummaries) {
+            SavedTitleHelper.merge(
+                persisted = state.settings.savedExtraTitles,
+                fromRecords = state.extraSummaries.map { it.assessment.title }
+            )
+        }
+        val removableExtraTitles = remember(state.settings.savedExtraTitles) {
+            state.settings.savedExtraTitles.toSet()
+        }
         AddExtraAssessmentDialog(
             existing = editingExtra,
             residents = state.residents,
             availableBuildings = state.availableBuildings,
             currency = state.settings.currencySymbol,
+            savedTitles = extraSavedTitles,
+            removableTitles = removableExtraTitles,
+            onRemoveSavedTitle = viewModel::removeSavedExtraTitle,
             onDismiss = {
                 showAddExtraDialog = false
                 editingExtra = null
@@ -696,6 +709,18 @@ fun SyndicApp(viewModel: SyndicViewModel) {
         val existingAtts = existing?.let { entry ->
             state.attachments.filter { !it.isDeleted && it.ownerType == "LEDGER" && it.ownerSyncId == entry.syncId }
         }.orEmpty()
+        val ledgerSavedTitles = remember(state.settings.savedLedgerTitles, state.ledgerEntries) {
+            SavedTitleHelper.merge(
+                persisted = state.settings.savedLedgerTitles,
+                fromRecords = state.ledgerEntries
+                    .filter { !it.isDeleted && it.linkedPaymentSyncId.isNullOrBlank() }
+                    .sortedByDescending { it.entryDate }
+                    .map { it.title }
+            )
+        }
+        val removableLedgerTitles = remember(state.settings.savedLedgerTitles) {
+            state.settings.savedLedgerTitles.toSet()
+        }
         AddEditLedgerDialog(
             initialType = initialType,
             existing = existing,
@@ -705,6 +730,9 @@ fun SyndicApp(viewModel: SyndicViewModel) {
             onPreviewAttachment = { previewAttachment = it },
             customCategories = state.settings.customCategories,
             onAddCustomCategory = viewModel::addCustomCategory,
+            savedTitles = ledgerSavedTitles,
+            removableTitles = removableLedgerTitles,
+            onRemoveSavedTitle = viewModel::removeSavedLedgerTitle,
             onDismiss = { showLedgerDialog = null },
             onSave = { type, categoryKey, title, desc, amt, method, ref, newUris, entryDateMillis ->
                 viewModel.saveLedgerEntry(existing, type, categoryKey, title, desc, amt, method, ref, newUris, entryDateMillis)

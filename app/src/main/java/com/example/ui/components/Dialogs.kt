@@ -387,6 +387,9 @@ fun AddExtraAssessmentDialog(
     residents: List<ResidentEntity>,
     availableBuildings: List<String>,
     currency: String,
+    savedTitles: List<String> = emptyList(),
+    removableTitles: Set<String> = emptySet(),
+    onRemoveSavedTitle: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (
         title: String,
@@ -505,14 +508,16 @@ fun AddExtraAssessmentDialog(
                         )
                     }
                 }
-                OutlinedTextField(
+                SavedTitleDropdownField(
                     value = title,
                     onValueChange = { title = it; showError = false },
-                    label = { Text("Intitulé *") },
-                    placeholder = { Text("Ex : Citerne d'eau 10 000L") },
-                    singleLine = true,
+                    suggestions = savedTitles,
+                    label = "Intitulé *",
+                    placeholder = "Ex : Citerne d'eau 10 000L",
                     isError = showError && title.isBlank(),
-                    modifier = Modifier.fillMaxWidth().testTag("extra_title_input")
+                    removableSuggestions = removableTitles,
+                    onRemoveSuggestion = onRemoveSavedTitle,
+                    testTag = "extra_title_input"
                 )
                 Text("Priorité / Statut", style = MaterialTheme.typography.labelLarge)
                 Row(
@@ -1312,6 +1317,9 @@ fun AddEditLedgerDialog(
     onPreviewAttachment: (AttachmentEntity) -> Unit = {},
     customCategories: List<CustomLedgerCategory> = emptyList(),
     onAddCustomCategory: ((label: String, type: LedgerType) -> String)? = null,
+    savedTitles: List<String> = emptyList(),
+    removableTitles: Set<String> = emptySet(),
+    onRemoveSavedTitle: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (
         type: LedgerType,
@@ -1421,13 +1429,16 @@ fun AddEditLedgerDialog(
                         )
                     }
                 }
-                OutlinedTextField(
+                SavedTitleDropdownField(
                     value = title,
                     onValueChange = { title = it; showError = false },
-                    label = { Text("Intitulé *") },
-                    singleLine = true,
+                    suggestions = savedTitles,
+                    label = "Intitulé *",
+                    placeholder = "Choisir ou saisir un intitulé",
                     isError = showError && title.isBlank(),
-                    modifier = Modifier.fillMaxWidth().testTag("ledger_title_input")
+                    removableSuggestions = removableTitles,
+                    onRemoveSuggestion = onRemoveSavedTitle,
+                    testTag = "ledger_title_input"
                 )
                 OutlinedTextField(
                     value = amountText,

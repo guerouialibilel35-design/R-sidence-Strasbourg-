@@ -41,10 +41,57 @@ data class AppSettings(
     val adminPinHash: String = "",
     val adminPinSalt: String = "",
     val adminPinUpdatedAt: Long = 0L,
-    val customCategories: List<CustomLedgerCategory> = emptyList()
+    val customCategories: List<CustomLedgerCategory> = emptyList(),
+    val savedLedgerTitles: List<String> = emptyList(),
+    val savedExtraTitles: List<String> = emptyList()
 ) {
     val isRoleLockEnabled: Boolean
         get() = adminPinHash.isNotBlank() && adminPinSalt.isNotBlank()
+}
+
+object SavedTitleHelper {
+    const val MAX_SAVED_TITLES = 60
+
+    /** Fusionne les intitulés enregistrés (en priorité, les plus récents d'abord) et ceux issus de l'historique existant. */
+    fun merge(
+        persisted: List<String>,
+        fromRecords: List<String>,
+        maxCount: Int = MAX_SAVED_TITLES
+    ): List<String> {
+        val seen = HashSet<String>()
+        val result = ArrayList<String>()
+        for (raw in persisted) {
+            val clean = raw.trim()
+            if (clean.isEmpty()) continue
+            val key = clean.lowercase()
+            if (seen.add(key)) {
+                result.add(clean)
+                if (result.size >= maxCount) return result
+            }
+        }
+        for (raw in fromRecords) {
+            val clean = raw.trim()
+            if (clean.isEmpty()) continue
+            val key = clean.lowercase()
+            if (seen.add(key)) {
+                result.add(clean)
+                if (result.size >= maxCount) return result
+            }
+        }
+        return result
+    }
+
+    /** Place le nouvel intitulé en tête de liste sans doublon (insensible à la casse). */
+    fun prepend(
+        current: List<String>,
+        newTitle: String,
+        maxCount: Int = MAX_SAVED_TITLES
+    ): List<String> {
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) return current
+        val rest = current.filterNot { it.equals(clean, ignoreCase = true) }
+        return (listOf(clean) + rest).take(maxCount)
+    }
 }
 
 class AppPreferences(private val context: Context) {
@@ -69,6 +116,8 @@ class AppPreferences(private val context: Context) {
         val ADMIN_PIN_SALT = stringPreferencesKey("admin_pin_salt")
         val ADMIN_PIN_UPDATED_AT = longPreferencesKey("admin_pin_updated_at")
         val CUSTOM_CATEGORIES_JSON = stringPreferencesKey("custom_categories_json")
+        val SAVED_LEDGER_TITLES_JSON = stringPreferencesKey("saved_ledger_titles_json")
+        val SAVED_EXTRA_TITLES_JSON = stringPreferencesKey("saved_extra_titles_json")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -91,7 +140,9 @@ class AppPreferences(private val context: Context) {
             adminPinHash = prefs[Keys.ADMIN_PIN_HASH] ?: "",
             adminPinSalt = prefs[Keys.ADMIN_PIN_SALT] ?: "",
             adminPinUpdatedAt = prefs[Keys.ADMIN_PIN_UPDATED_AT] ?: 0L,
-            customCategories = decodeCustomCategories(prefs[Keys.CUSTOM_CATEGORIES_JSON])
+            customCategories = decodeCustomCategories(prefs[Keys.CUSTOM_CATEGORIES_JSON]),
+            savedLedgerTitles = decodeStringList(prefs[Keys.SAVED_LEDGER_TITLES_JSON]),
+            savedExtraTitles = decodeStringList(prefs[Keys.SAVED_EXTRA_TITLES_JSON])
         )
     }
 
@@ -205,6 +256,59 @@ class AppPreferences(private val context: Context) {
                             )
                         )
                     }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun addSavedLedgerTitle(title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.SAVED_LEDGER_TITLES_JSON])
+            prefs[Keys.SAVED_LEDGER_TITLES_JSON] = encodeStringList(SavedTitleHelper.prepend(current, clean))
+        }
+    }
+
+    suspend fun removeSavedLedgerTitle(title: String) {
+        context.dataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.SAVED_LEDGER_TITLES_JSON])
+            val updated = current.filterNot { it.equals(title.trim(), ignoreCase = true) }
+            prefs[Keys.SAVED_LEDGER_TITLES_JSON] = encodeStringList(updated)
+        }
+    }
+
+    suspend fun addSavedExtraTitle(title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.SAVED_EXTRA_TITLES_JSON])
+            prefs[Keys.SAVED_EXTRA_TITLES_JSON] = encodeStringList(SavedTitleHelper.prepend(current, clean))
+        }
+    }
+
+    suspend fun removeSavedExtraTitle(title: String) {
+        context.dataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.SAVED_EXTRA_TITLES_JSON])
+            val updated = current.filterNot { it.equals(title.trim(), ignoreCase = true) }
+            prefs[Keys.SAVED_EXTRA_TITLES_JSON] = encodeStringList(updated)
+        }
+    }
+
+    private fun encodeStringList(items: List<String>): String {
+        val arr = JSONArray()
+        items.forEach { arr.put(it) }
+        return arr.toString()
+    }
+
+    private fun decodeStringList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotEmpty()) add(v)
                 }
             }
         }.getOrDefault(emptyList())

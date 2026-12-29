@@ -707,11 +707,18 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
                 existing, title, category, urgency, description,
                 totalTargetAmount, perResidentAmount, targetScope, participantIdsCsv, role, createdAtMillis
             )
+            preferences.addSavedExtraTitle(title)
             syncCoordinator.notifyLocalChange()
             maybeAutoCloudBackup()
             _toastMessage.tryEmit(
                 if (existing == null) "Collecte exceptionnelle créée !" else "Collecte mise à jour."
             )
+        }
+    }
+
+    fun removeSavedExtraTitle(title: String) {
+        viewModelScope.launch {
+            preferences.removeSavedExtraTitle(title)
         }
     }
 
@@ -902,6 +909,9 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             val saved = repository.saveLedgerEntry(
                 existing, type, categoryKey, title, description, amount, method, receiptRef, role, entryDateMillis
             )
+            if (existing?.linkedPaymentSyncId.isNullOrBlank()) {
+                preferences.addSavedLedgerTitle(title)
+            }
             var attachedCount = 0
             for (uri in newAttachmentUris) {
                 val res = AttachmentStorage.importFromUri(
@@ -926,6 +936,12 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
                     if (attachedCount > 0) append(" ($attachedCount justificatif(s) joint(s))")
                 }
             )
+        }
+    }
+
+    fun removeSavedLedgerTitle(title: String) {
+        viewModelScope.launch {
+            preferences.removeSavedLedgerTitle(title)
         }
     }
 

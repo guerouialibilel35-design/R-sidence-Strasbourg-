@@ -13,6 +13,9 @@
         "deviceLabel": { "type": "string" },
         "recordsCount": { "type": "integer" },
         "attachmentsCount": { "type": "integer" },
+        "customCategoriesJson": { "type": "string", "description": "JSON array of custom ledger categories (max 16000 chars)." },
+        "savedLedgerTitlesJson": { "type": "string", "description": "JSON array of saved ledger titles (max 16000 chars)." },
+        "savedExtraTitlesJson": { "type": "string", "description": "JSON array of saved extra assessment titles (max 16000 chars)." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." }
       },

@@ -94,6 +94,127 @@ object SavedTitleHelper {
     }
 }
 
+object AppSettingsJson {
+    const val MAX_FIRESTORE_JSON_LENGTH = 16_000
+
+    fun encodeCustomCategories(categories: List<CustomLedgerCategory>): String {
+        val arr = JSONArray()
+        categories.forEach { cat ->
+            arr.put(
+                JSONObject().apply {
+                    put("key", cat.key)
+                    put("label", cat.label)
+                    put("type", cat.type.name)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    /** Encode en JSON valide garanti <= maxLength caractères (tronque par la fin si nécessaire). */
+    fun encodeCustomCategoriesBounded(
+        categories: List<CustomLedgerCategory>,
+        maxLength: Int = MAX_FIRESTORE_JSON_LENGTH
+    ): String {
+        if (categories.isEmpty()) return "[]"
+        val arr = JSONArray()
+        for (cat in categories) {
+            val obj = JSONObject().apply {
+                put("key", cat.key.take(60))
+                put("label", cat.label.take(120))
+                put("type", cat.type.name)
+            }
+            arr.put(obj)
+            if (arr.toString().length > maxLength) {
+                arr.remove(arr.length() - 1)
+                break
+            }
+        }
+        return arr.toString()
+    }
+
+    fun decodeCustomCategories(raw: String?): List<CustomLedgerCategory> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val key = obj.optString("key").trim()
+                    val label = obj.optString("label").trim()
+                    val typeName = obj.optString("type").trim()
+                    if (key.isNotEmpty() && label.isNotEmpty()) {
+                        add(
+                            CustomLedgerCategory(
+                                key = key,
+                                label = label,
+                                type = LedgerType.fromName(typeName)
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun mergeCustomCategories(
+        primary: List<CustomLedgerCategory>,
+        secondary: List<CustomLedgerCategory>
+    ): List<CustomLedgerCategory> {
+        val seenKeys = HashSet<String>()
+        val seenLabels = HashSet<String>()
+        val result = ArrayList<CustomLedgerCategory>()
+        for (cat in primary + secondary) {
+            val cleanKey = cat.key.trim()
+            val cleanLabel = cat.label.trim()
+            if (cleanKey.isEmpty() || cleanLabel.isEmpty()) continue
+            val labelSig = "${cat.type.name}|${cleanLabel.lowercase()}"
+            if (seenKeys.add(cleanKey) && seenLabels.add(labelSig)) {
+                result.add(cat.copy(key = cleanKey, label = cleanLabel))
+            }
+        }
+        return result
+    }
+
+    fun encodeStringList(items: List<String>): String {
+        val arr = JSONArray()
+        items.forEach { arr.put(it) }
+        return arr.toString()
+    }
+
+    /** Encode une liste de libellés en JSON valide garanti <= maxLength caractères. */
+    fun encodeStringListBounded(
+        items: List<String>,
+        maxLength: Int = MAX_FIRESTORE_JSON_LENGTH
+    ): String {
+        if (items.isEmpty()) return "[]"
+        val arr = JSONArray()
+        for (raw in items) {
+            val clean = raw.trim().take(200)
+            if (clean.isEmpty()) continue
+            arr.put(clean)
+            if (arr.toString().length > maxLength) {
+                arr.remove(arr.length() - 1)
+                break
+            }
+        }
+        return arr.toString()
+    }
+
+    fun decodeStringList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotEmpty()) add(v)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+}
+
 class AppPreferences(private val context: Context) {
 
     private object Keys {
@@ -140,9 +261,9 @@ class AppPreferences(private val context: Context) {
             adminPinHash = prefs[Keys.ADMIN_PIN_HASH] ?: "",
             adminPinSalt = prefs[Keys.ADMIN_PIN_SALT] ?: "",
             adminPinUpdatedAt = prefs[Keys.ADMIN_PIN_UPDATED_AT] ?: 0L,
-            customCategories = decodeCustomCategories(prefs[Keys.CUSTOM_CATEGORIES_JSON]),
-            savedLedgerTitles = decodeStringList(prefs[Keys.SAVED_LEDGER_TITLES_JSON]),
-            savedExtraTitles = decodeStringList(prefs[Keys.SAVED_EXTRA_TITLES_JSON])
+            customCategories = AppSettingsJson.decodeCustomCategories(prefs[Keys.CUSTOM_CATEGORIES_JSON]),
+            savedLedgerTitles = AppSettingsJson.decodeStringList(prefs[Keys.SAVED_LEDGER_TITLES_JSON]),
+            savedExtraTitles = AppSettingsJson.decodeStringList(prefs[Keys.SAVED_EXTRA_TITLES_JSON])
         )
     }
 
@@ -219,62 +340,36 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setCustomCategories(categories: List<CustomLedgerCategory>) {
         context.dataStore.edit {
-            it[Keys.CUSTOM_CATEGORIES_JSON] = encodeCustomCategories(categories)
+            it[Keys.CUSTOM_CATEGORIES_JSON] = AppSettingsJson.encodeCustomCategories(categories)
         }
     }
 
-    private fun encodeCustomCategories(categories: List<CustomLedgerCategory>): String {
-        val arr = JSONArray()
-        categories.forEach { cat ->
-            arr.put(
-                JSONObject().apply {
-                    put("key", cat.key)
-                    put("label", cat.label)
-                    put("type", cat.type.name)
-                }
-            )
+    suspend fun setSavedLedgerTitles(titles: List<String>) {
+        context.dataStore.edit {
+            it[Keys.SAVED_LEDGER_TITLES_JSON] = AppSettingsJson.encodeStringList(titles.take(SavedTitleHelper.MAX_SAVED_TITLES))
         }
-        return arr.toString()
     }
 
-    private fun decodeCustomCategories(raw: String?): List<CustomLedgerCategory> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val key = obj.optString("key").trim()
-                    val label = obj.optString("label").trim()
-                    val typeName = obj.optString("type").trim()
-                    if (key.isNotEmpty() && label.isNotEmpty()) {
-                        add(
-                            CustomLedgerCategory(
-                                key = key,
-                                label = label,
-                                type = LedgerType.fromName(typeName)
-                            )
-                        )
-                    }
-                }
-            }
-        }.getOrDefault(emptyList())
+    suspend fun setSavedExtraTitles(titles: List<String>) {
+        context.dataStore.edit {
+            it[Keys.SAVED_EXTRA_TITLES_JSON] = AppSettingsJson.encodeStringList(titles.take(SavedTitleHelper.MAX_SAVED_TITLES))
+        }
     }
 
     suspend fun addSavedLedgerTitle(title: String) {
         val clean = title.trim()
         if (clean.isEmpty()) return
         context.dataStore.edit { prefs ->
-            val current = decodeStringList(prefs[Keys.SAVED_LEDGER_TITLES_JSON])
-            prefs[Keys.SAVED_LEDGER_TITLES_JSON] = encodeStringList(SavedTitleHelper.prepend(current, clean))
+            val current = AppSettingsJson.decodeStringList(prefs[Keys.SAVED_LEDGER_TITLES_JSON])
+            prefs[Keys.SAVED_LEDGER_TITLES_JSON] = AppSettingsJson.encodeStringList(SavedTitleHelper.prepend(current, clean))
         }
     }
 
     suspend fun removeSavedLedgerTitle(title: String) {
         context.dataStore.edit { prefs ->
-            val current = decodeStringList(prefs[Keys.SAVED_LEDGER_TITLES_JSON])
+            val current = AppSettingsJson.decodeStringList(prefs[Keys.SAVED_LEDGER_TITLES_JSON])
             val updated = current.filterNot { it.equals(title.trim(), ignoreCase = true) }
-            prefs[Keys.SAVED_LEDGER_TITLES_JSON] = encodeStringList(updated)
+            prefs[Keys.SAVED_LEDGER_TITLES_JSON] = AppSettingsJson.encodeStringList(updated)
         }
     }
 
@@ -282,35 +377,16 @@ class AppPreferences(private val context: Context) {
         val clean = title.trim()
         if (clean.isEmpty()) return
         context.dataStore.edit { prefs ->
-            val current = decodeStringList(prefs[Keys.SAVED_EXTRA_TITLES_JSON])
-            prefs[Keys.SAVED_EXTRA_TITLES_JSON] = encodeStringList(SavedTitleHelper.prepend(current, clean))
+            val current = AppSettingsJson.decodeStringList(prefs[Keys.SAVED_EXTRA_TITLES_JSON])
+            prefs[Keys.SAVED_EXTRA_TITLES_JSON] = AppSettingsJson.encodeStringList(SavedTitleHelper.prepend(current, clean))
         }
     }
 
     suspend fun removeSavedExtraTitle(title: String) {
         context.dataStore.edit { prefs ->
-            val current = decodeStringList(prefs[Keys.SAVED_EXTRA_TITLES_JSON])
+            val current = AppSettingsJson.decodeStringList(prefs[Keys.SAVED_EXTRA_TITLES_JSON])
             val updated = current.filterNot { it.equals(title.trim(), ignoreCase = true) }
-            prefs[Keys.SAVED_EXTRA_TITLES_JSON] = encodeStringList(updated)
+            prefs[Keys.SAVED_EXTRA_TITLES_JSON] = AppSettingsJson.encodeStringList(updated)
         }
-    }
-
-    private fun encodeStringList(items: List<String>): String {
-        val arr = JSONArray()
-        items.forEach { arr.put(it) }
-        return arr.toString()
-    }
-
-    private fun decodeStringList(raw: String?): List<String> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val v = arr.optString(i).trim()
-                    if (v.isNotEmpty()) add(v)
-                }
-            }
-        }.getOrDefault(emptyList())
     }
 }

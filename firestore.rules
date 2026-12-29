@@ -39,6 +39,9 @@ service cloud.firestore {
         isValidOptionalString(data, 'deviceLabel', 120) &&
         (!('recordsCount' in data) || (data.recordsCount is int && data.recordsCount >= 0)) &&
         (!('attachmentsCount' in data) || (data.attachmentsCount is int && data.attachmentsCount >= 0)) &&
+        isValidOptionalString(data, 'customCategoriesJson', 16000) &&
+        isValidOptionalString(data, 'savedLedgerTitlesJson', 16000) &&
+        isValidOptionalString(data, 'savedExtraTitlesJson', 16000) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -160,13 +163,13 @@ service cloud.firestore {
       allow list: if isOwner(userId);
       allow create: if isOwner(userId) && isValidId(userId) &&
         incoming().keys().hasAll(['userId', 'residenceName', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'residenceName', 'residenceAddress', 'defaultMonthlyFee', 'currencySymbol', 'deviceLabel', 'recordsCount', 'attachmentsCount', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'residenceName', 'residenceAddress', 'defaultMonthlyFee', 'currencySymbol', 'deviceLabel', 'recordsCount', 'attachmentsCount', 'customCategoriesJson', 'savedLedgerTitlesJson', 'savedExtraTitlesJson', 'createdAt', 'updatedAt']) &&
         isValidUserMeta(incoming(), userId);
       allow update: if isOwner(userId) && isValidId(userId) &&
         isValidUserMeta(incoming(), userId) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['residenceName', 'residenceAddress', 'defaultMonthlyFee', 'currencySymbol', 'deviceLabel', 'recordsCount', 'attachmentsCount', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['residenceName', 'residenceAddress', 'defaultMonthlyFee', 'currencySymbol', 'deviceLabel', 'recordsCount', 'attachmentsCount', 'customCategoriesJson', 'savedLedgerTitlesJson', 'savedExtraTitlesJson', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(userId);
 
       match /residents/{residentId} {

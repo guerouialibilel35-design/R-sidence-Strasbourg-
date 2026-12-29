@@ -9,6 +9,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.cloud.CloudBackupRepository
 import com.example.data.local.AppPreferences
 import com.example.data.local.AppSettings
+import com.example.data.local.AppSettingsJson
+import com.example.data.local.SavedTitleHelper
 import com.example.data.local.SyndicDatabase
 import com.example.data.model.AccountingCategoryGroup
 import com.example.data.model.AccountingFilter
@@ -62,9 +64,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class SyndicUiState(
     val settings: AppSettings = AppSettings(),
@@ -139,13 +144,16 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
     private val _selectedAccountingGroups = MutableStateFlow(AccountingCategoryGroup.entries.toSet())
     private val _isReady = MutableStateFlow(false)
     private val _cloudState = MutableStateFlow(CloudUiState())
+    private val cloudOpMutex = Mutex()
+    private val autoBackupRunning = AtomicBoolean(false)
+    private val autoBackupQueued = AtomicBoolean(false)
 
     private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastMessage: SharedFlow<String> = _toastMessage.asSharedFlow()
 
     init {
         NotificationHelper.ensureChannels(application)
-        syncCloudUser(runCatching { Firebase.auth.currentUser }.getOrNull())
+        syncCloudUser(runCatching { Firebase.auth.currentUser }.getOrNull(), triggerAutoBackup = false)
         viewModelScope.launch {
             val prefs = preferences.settingsFlow.first()
             repository.ensureSeeded(force = false)
@@ -154,6 +162,9 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             }
             syncCoordinator.selectTransport(prefs.preferredTransport)
             _isReady.value = true
+            if (runCatching { Firebase.auth.currentUser }.getOrNull() != null) {
+                maybeAutoCloudBackup(onlyIfPending = true, skipIfLocalEmpty = true)
+            }
         }
     }
 
@@ -719,6 +730,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
     fun removeSavedExtraTitle(title: String) {
         viewModelScope.launch {
             preferences.removeSavedExtraTitle(title)
+            maybeAutoCloudBackup(reason = "intitulés mis à jour")
         }
     }
 
@@ -868,6 +880,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         val updated = current + CustomLedgerCategory(key = key, label = trimmed, type = type)
         viewModelScope.launch {
             preferences.setCustomCategories(updated)
+            maybeAutoCloudBackup(reason = "catégorie ajoutée")
             _toastMessage.tryEmit("Catégorie « $trimmed » ajoutée.")
         }
         return key
@@ -883,6 +896,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         val updated = current.filterNot { it.key == category.key }
         viewModelScope.launch {
             preferences.setCustomCategories(updated)
+            maybeAutoCloudBackup(reason = "catégorie supprimée")
             _toastMessage.tryEmit("Catégorie « ${category.label} » supprimée.")
         }
     }
@@ -942,6 +956,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
     fun removeSavedLedgerTitle(title: String) {
         viewModelScope.launch {
             preferences.removeSavedLedgerTitle(title)
+            maybeAutoCloudBackup(reason = "intitulés mis à jour")
         }
     }
 
@@ -1114,6 +1129,7 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             preferences.updateResidenceInfo(name, address, defaultFee, currency)
             preferences.setDeviceLabel(deviceLabel)
+            maybeAutoCloudBackup(reason = "paramètres mis à jour")
             _toastMessage.tryEmit("Paramètres enregistrés.")
         }
     }
@@ -1123,11 +1139,17 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setAutoCloudBackupEnabled(enabled: Boolean) {
-        viewModelScope.launch { preferences.setAutoCloudBackupEnabled(enabled) }
+        viewModelScope.launch {
+            preferences.setAutoCloudBackupEnabled(enabled)
+            if (enabled) {
+                maybeAutoCloudBackup(onlyIfPending = true, skipIfLocalEmpty = true)
+            }
+        }
     }
 
     // --- Sauvegarde Cloud (Compte Google + Firestore) ---
-    fun syncCloudUser(user: FirebaseUser?) {
+    fun syncCloudUser(user: FirebaseUser?, triggerAutoBackup: Boolean = true) {
+        val wasSignedIn = _cloudState.value.isSignedIn
         _cloudState.value = _cloudState.value.copy(
             isSignedIn = user != null,
             email = user?.email,
@@ -1138,15 +1160,19 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
                 "Non connecté · Activez le compte Google pour sauvegarder en ligne."
             }
         )
+        if (triggerAutoBackup && user != null && !wasSignedIn && _isReady.value) {
+            maybeAutoCloudBackup(onlyIfPending = true, skipIfLocalEmpty = true)
+        }
     }
 
     fun onCloudUserSignedIn(user: FirebaseUser) {
-        syncCloudUser(user)
+        syncCloudUser(user, triggerAutoBackup = false)
         _toastMessage.tryEmit("Connecté au compte Google (${user.email ?: "OK"}).")
+        maybeAutoCloudBackup(onlyIfPending = true, skipIfLocalEmpty = true)
     }
 
     fun onCloudSignedOut() {
-        syncCloudUser(null)
+        syncCloudUser(null, triggerAutoBackup = false)
         _toastMessage.tryEmit("Compte Google déconnecté.")
     }
 
@@ -1154,17 +1180,87 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         _toastMessage.tryEmit(message)
     }
 
-    private fun maybeAutoCloudBackup() {
+    private fun hasPendingCloudRecords(
+        lastTs: Long,
+        snapshot: com.example.data.repository.SyncDeltaSnapshot
+    ): Boolean {
+        if (lastTs <= 0L) return true
+        return snapshot.residents.any { it.updatedAt > lastTs } ||
+            snapshot.payments.any { it.updatedAt > lastTs } ||
+            snapshot.ledgerEntries.any { it.updatedAt > lastTs } ||
+            snapshot.extraAssessments.any { it.updatedAt > lastTs } ||
+            snapshot.extraContributions.any { it.updatedAt > lastTs } ||
+            snapshot.attachments.any { it.updatedAt > lastTs }
+    }
+
+    private fun isLocalDataEmpty(
+        snapshot: com.example.data.repository.SyncDeltaSnapshot,
+        settings: AppSettings
+    ): Boolean {
+        return snapshot.residents.isEmpty() &&
+            snapshot.payments.isEmpty() &&
+            snapshot.ledgerEntries.isEmpty() &&
+            snapshot.extraAssessments.isEmpty() &&
+            snapshot.extraContributions.isEmpty() &&
+            snapshot.attachments.isEmpty() &&
+            settings.customCategories.isEmpty() &&
+            settings.savedLedgerTitles.isEmpty() &&
+            settings.savedExtraTitles.isEmpty()
+    }
+
+    private fun maybeAutoCloudBackup(
+        onlyIfPending: Boolean = false,
+        skipIfLocalEmpty: Boolean = false,
+        reason: String? = null
+    ) {
+        if (!autoBackupRunning.compareAndSet(false, true)) {
+            if (!onlyIfPending) {
+                autoBackupQueued.set(true)
+            }
+            return
+        }
         viewModelScope.launch {
-            val settings = preferences.settingsFlow.first()
-            // Synchro Google auto discrète uniquement pour le profil Gardien.
-            // Le profil Admin (Syndic) synchronise à la demande via le bouton dédié.
-            if (settings.userRole != UserRole.GARDIEN) return@launch
-            if (!settings.autoCloudBackupEnabled || _cloudState.value.isBusy) return@launch
-            runCatching { Firebase.auth.currentUser }.getOrNull() ?: return@launch
-            val snapshot = repository.getSnapshotForSync(fullSync = true)
-            cloudBackupRepo.uploadFullBackup(snapshot, settings).onSuccess { stats ->
-                preferences.setLastCloudBackupTimestamp(stats.backupTimestamp)
+            var currentOnlyIfPending = onlyIfPending
+            var currentReason = reason
+            try {
+                do {
+                    autoBackupQueued.set(false)
+                    val settings = preferences.settingsFlow.first()
+                    if (!settings.autoCloudBackupEnabled) break
+                    if (runCatching { Firebase.auth.currentUser }.getOrNull() == null) break
+                    if (_cloudState.value.isBusy) break
+
+                    cloudOpMutex.withLock {
+                        val freshSettings = preferences.settingsFlow.first()
+                        if (!freshSettings.autoCloudBackupEnabled) return@withLock
+                        if (runCatching { Firebase.auth.currentUser }.getOrNull() == null) return@withLock
+                        val prevTs = freshSettings.lastCloudBackupTimestamp
+                        val snapshot = repository.getSnapshotForSync(fullSync = true)
+                        if (skipIfLocalEmpty && prevTs <= 0L && isLocalDataEmpty(snapshot, freshSettings)) {
+                            return@withLock
+                        }
+                        if (currentOnlyIfPending && !hasPendingCloudRecords(prevTs, snapshot)) {
+                            return@withLock
+                        }
+                        cloudBackupRepo.uploadFullBackup(snapshot, freshSettings).onSuccess { stats ->
+                            val rawSummary = buildCloudDiffSummary(prevTs, snapshot, stats)
+                            val summary = if (currentReason != null && rawSummary.startsWith("Aucun nouveau changement")) {
+                                "Sauvegarde automatique effectuée ($currentReason)."
+                            } else {
+                                rawSummary
+                            }
+                            preferences.setLastCloudBackupStatus(stats.backupTimestamp, summary)
+                            _cloudState.value = _cloudState.value.copy(statusMessage = summary)
+                        }
+                    }
+                    currentOnlyIfPending = false
+                    currentReason = null
+                } while (autoBackupQueued.get())
+            } finally {
+                autoBackupRunning.set(false)
+                if (autoBackupQueued.getAndSet(false)) {
+                    maybeAutoCloudBackup(onlyIfPending = false, reason = "modifications récentes")
+                }
             }
         }
     }
@@ -1206,20 +1302,22 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
-            _cloudState.value = _cloudState.value.copy(isBusy = true, statusMessage = "Synchronisation Google en cours…")
-            val settings = preferences.settingsFlow.first()
-            val prevTs = settings.lastCloudBackupTimestamp
-            val snapshot = repository.getSnapshotForSync(fullSync = true)
-            val result = cloudBackupRepo.uploadFullBackup(snapshot, settings)
-            result.onSuccess { stats ->
-                val summary = buildCloudDiffSummary(prevTs, snapshot, stats)
-                preferences.setLastCloudBackupStatus(stats.backupTimestamp, summary)
-                _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = summary)
-                _toastMessage.tryEmit(summary)
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Échec de la synchronisation Google."
-                _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = msg)
-                _toastMessage.tryEmit(msg)
+            cloudOpMutex.withLock {
+                _cloudState.value = _cloudState.value.copy(isBusy = true, statusMessage = "Synchronisation Google en cours…")
+                val settings = preferences.settingsFlow.first()
+                val prevTs = settings.lastCloudBackupTimestamp
+                val snapshot = repository.getSnapshotForSync(fullSync = true)
+                val result = cloudBackupRepo.uploadFullBackup(snapshot, settings)
+                result.onSuccess { stats ->
+                    val summary = buildCloudDiffSummary(prevTs, snapshot, stats)
+                    preferences.setLastCloudBackupStatus(stats.backupTimestamp, summary)
+                    _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = summary)
+                    _toastMessage.tryEmit(summary)
+                }.onFailure { err ->
+                    val msg = err.localizedMessage ?: "Échec de la synchronisation Google."
+                    _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = msg)
+                    _toastMessage.tryEmit(msg)
+                }
             }
         }
     }
@@ -1230,37 +1328,68 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
-            _cloudState.value = _cloudState.value.copy(isBusy = true, statusMessage = "Récupération depuis Google…")
-            val result = cloudBackupRepo.downloadFullBackup()
-            result.onSuccess { payload ->
-                var filesRestored = 0
-                for (att in payload.snapshot.attachments.filter { !it.isDeleted }) {
-                    val b64 = payload.attachmentsBase64[att.syncId] ?: continue
-                    val written = AttachmentStorage.writeBase64FromSync(getApplication(), att.localFileName, b64)
-                    if (written != null) filesRestored++
+            cloudOpMutex.withLock {
+                _cloudState.value = _cloudState.value.copy(isBusy = true, statusMessage = "Récupération depuis Google…")
+                val result = cloudBackupRepo.downloadFullBackup()
+                result.onSuccess { payload ->
+                    var filesRestored = 0
+                    for (att in payload.snapshot.attachments.filter { !it.isDeleted }) {
+                        val b64 = payload.attachmentsBase64[att.syncId] ?: continue
+                        val written = AttachmentStorage.writeBase64FromSync(getApplication(), att.localFileName, b64)
+                        if (written != null) filesRestored++
+                    }
+                    val merged = repository.mergeIncomingSnapshot(payload.snapshot)
+                    val curSettings = preferences.settingsFlow.first()
+                    if (!payload.residenceName.isNullOrBlank()) {
+                        preferences.updateResidenceInfo(
+                            name = payload.residenceName,
+                            address = payload.residenceAddress ?: curSettings.residenceAddress,
+                            defaultFee = payload.defaultMonthlyFee ?: curSettings.defaultMonthlyFee,
+                            currency = payload.currencySymbol ?: curSettings.currencySymbol
+                        )
+                    }
+                    var prefsRestored = 0
+                    val remoteCategories = AppSettingsJson.decodeCustomCategories(payload.customCategoriesJson)
+                    if (remoteCategories.isNotEmpty()) {
+                        val mergedCategories = AppSettingsJson.mergeCustomCategories(remoteCategories, curSettings.customCategories)
+                        if (mergedCategories != curSettings.customCategories) {
+                            preferences.setCustomCategories(mergedCategories)
+                            prefsRestored++
+                        }
+                    }
+                    val remoteLedgerTitles = AppSettingsJson.decodeStringList(payload.savedLedgerTitlesJson)
+                    if (remoteLedgerTitles.isNotEmpty()) {
+                        val mergedLedgerTitles = SavedTitleHelper.merge(remoteLedgerTitles, curSettings.savedLedgerTitles)
+                        if (mergedLedgerTitles != curSettings.savedLedgerTitles) {
+                            preferences.setSavedLedgerTitles(mergedLedgerTitles)
+                            prefsRestored++
+                        }
+                    }
+                    val remoteExtraTitles = AppSettingsJson.decodeStringList(payload.savedExtraTitlesJson)
+                    if (remoteExtraTitles.isNotEmpty()) {
+                        val mergedExtraTitles = SavedTitleHelper.merge(remoteExtraTitles, curSettings.savedExtraTitles)
+                        if (mergedExtraTitles != curSettings.savedExtraTitles) {
+                            preferences.setSavedExtraTitles(mergedExtraTitles)
+                            prefsRestored++
+                        }
+                    }
+                    val summary = if (merged.totalApplied == 0 && filesRestored == 0 && prefsRestored == 0) {
+                        "Déjà à jour · Aucune nouveauté reçue depuis Google."
+                    } else {
+                        buildString {
+                            append("Reçu depuis Google : +${merged.residentsApplied} voisin(s), +${merged.paymentsApplied} paiement(s), +${merged.ledgerApplied} écriture(s), +$filesRestored photo(s)/pièce(s)")
+                            if (prefsRestored > 0) append(", catégories & intitulés synchronisés")
+                            append(".")
+                        }
+                    }
+                    preferences.setLastCloudBackupStatus(System.currentTimeMillis(), summary)
+                    _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = summary)
+                    _toastMessage.tryEmit(summary)
+                }.onFailure { err ->
+                    val msg = err.localizedMessage ?: "Échec de la restauration Google."
+                    _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = msg)
+                    _toastMessage.tryEmit(msg)
                 }
-                val merged = repository.mergeIncomingSnapshot(payload.snapshot)
-                val curSettings = preferences.settingsFlow.first()
-                if (!payload.residenceName.isNullOrBlank()) {
-                    preferences.updateResidenceInfo(
-                        name = payload.residenceName,
-                        address = payload.residenceAddress ?: curSettings.residenceAddress,
-                        defaultFee = payload.defaultMonthlyFee ?: curSettings.defaultMonthlyFee,
-                        currency = payload.currencySymbol ?: curSettings.currencySymbol
-                    )
-                }
-                val summary = if (merged.totalApplied == 0 && filesRestored == 0) {
-                    "Déjà à jour · Aucune nouveauté reçue depuis Google."
-                } else {
-                    "Reçu depuis Google : +${merged.residentsApplied} voisin(s), +${merged.paymentsApplied} paiement(s), +${merged.ledgerApplied} écriture(s), +$filesRestored photo(s)/pièce(s)."
-                }
-                preferences.setLastCloudBackupStatus(System.currentTimeMillis(), summary)
-                _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = summary)
-                _toastMessage.tryEmit(summary)
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Échec de la restauration Google."
-                _cloudState.value = _cloudState.value.copy(isBusy = false, statusMessage = msg)
-                _toastMessage.tryEmit(msg)
             }
         }
     }

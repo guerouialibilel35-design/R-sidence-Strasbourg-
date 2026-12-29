@@ -3,6 +3,7 @@ package com.example.cloud
 import android.content.Context
 import com.example.R
 import com.example.data.local.AppSettings
+import com.example.data.local.AppSettingsJson
 import com.example.data.model.AttachmentEntity
 import com.example.data.model.ExtraAssessmentEntity
 import com.example.data.model.ExtraContributionEntity
@@ -35,7 +36,10 @@ data class CloudRestorePayload(
     val residenceName: String?,
     val residenceAddress: String?,
     val defaultMonthlyFee: Double?,
-    val currencySymbol: String?
+    val currencySymbol: String?,
+    val customCategoriesJson: String? = null,
+    val savedLedgerTitlesJson: String? = null,
+    val savedExtraTitlesJson: String? = null
 )
 
 class CloudBackupRepository(
@@ -272,7 +276,10 @@ class CloudBackupRepository(
                 "currencySymbol" to settings.currencySymbol.take(16),
                 "deviceLabel" to settings.deviceLabel.take(120),
                 "recordsCount" to uploaded,
-                "attachmentsCount" to attUploaded
+                "attachmentsCount" to attUploaded,
+                "customCategoriesJson" to AppSettingsJson.encodeCustomCategoriesBounded(settings.customCategories),
+                "savedLedgerTitlesJson" to AppSettingsJson.encodeStringListBounded(settings.savedLedgerTitles),
+                "savedExtraTitlesJson" to AppSettingsJson.encodeStringListBounded(settings.savedExtraTitles)
             )
             upsertPreservingCreatedAt(userDoc, meta, currentPath)
 
@@ -403,7 +410,7 @@ class CloudBackupRepository(
                     description = data["description"] as? String ?: "",
                     amount = (data["amount"] as? Number)?.toDouble() ?: 0.0,
                     entryDate = (data["entryDate"] as? Number)?.toLong() ?: 0L,
-                    method = data["method"] as? String ?: "VIREMENT",
+                    method = data["method"] as? String ?: "ESPECES",
                     receiptRef = data["receiptRef"] as? String ?: "",
                     recordedByRole = data["recordedByRole"] as? String ?: "SYNDIC",
                     linkedPaymentSyncId = data["linkedPaymentSyncId"] as? String,
@@ -498,7 +505,10 @@ class CloudBackupRepository(
                     residenceName = metaSnap.getString("residenceName"),
                     residenceAddress = metaSnap.getString("residenceAddress"),
                     defaultMonthlyFee = metaSnap.getDouble("defaultMonthlyFee"),
-                    currencySymbol = metaSnap.getString("currencySymbol")
+                    currencySymbol = metaSnap.getString("currencySymbol"),
+                    customCategoriesJson = metaSnap.getString("customCategoriesJson"),
+                    savedLedgerTitlesJson = metaSnap.getString("savedLedgerTitlesJson"),
+                    savedExtraTitlesJson = metaSnap.getString("savedExtraTitlesJson")
                 )
             )
         } catch (e: CancellationException) {

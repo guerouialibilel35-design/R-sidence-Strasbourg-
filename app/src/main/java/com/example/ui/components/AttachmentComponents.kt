@@ -427,7 +427,7 @@ fun GoogleCloudBackupCard(
                     }
                 }
             } else {
-                // Mode synchro : à la demande côté admin, discrète et auto côté gardien
+                // Sauvegarde automatique active pour Syndic et Gardien dès qu'un compte Google est connecté
                 val hasPending = state.pendingCloudChangesCount > 0
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -476,11 +476,29 @@ fun GoogleCloudBackupCard(
                     }
                 }
 
-                Text(
-                    text = "À la demande pour l'admin. Le téléphone du gardien synchronise automatiquement et discrètement en arrière-plan.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Sauvegarde Google automatique",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Inclut voisins, paiements, caisse, catégories personnalisées et intitulés enregistrés (Syndic & Gardien).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = state.settings.autoCloudBackupEnabled,
+                        onCheckedChange = onToggleAutoBackup,
+                        modifier = Modifier.testTag("auto_cloud_backup_switch")
+                    )
+                }
 
                 Button(
                     onClick = onBackupNow,

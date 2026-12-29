@@ -685,6 +685,42 @@ class ExampleRobolectricTest {
     )
     assertTrue(capped.size == 5 && capped.first() == "Titre 1")
   }
+
+  @Test
+  fun `app settings json encodes decodes merges and bounds custom categories and saved titles`() {
+    val cats = listOf(
+      com.example.data.model.CustomLedgerCategory("CUSTOM_JARDIN", "Jardinage", com.example.data.model.LedgerType.DEPENSE),
+      com.example.data.model.CustomLedgerCategory("CUSTOM_PARKING_B", "Parking B", com.example.data.model.LedgerType.RECETTE)
+    )
+    val encodedCats = com.example.data.local.AppSettingsJson.encodeCustomCategoriesBounded(cats)
+    val decodedCats = com.example.data.local.AppSettingsJson.decodeCustomCategories(encodedCats)
+    assertTrue(decodedCats == cats)
+
+    val mergedCats = com.example.data.local.AppSettingsJson.mergeCustomCategories(
+      primary = listOf(cats[0]),
+      secondary = listOf(
+        com.example.data.model.CustomLedgerCategory("CUSTOM_DUP", "jardinage", com.example.data.model.LedgerType.DEPENSE),
+        cats[1]
+      )
+    )
+    assertTrue(mergedCats.size == 2 && mergedCats.map { it.key } == listOf("CUSTOM_JARDIN", "CUSTOM_PARKING_B"))
+
+    val manyCats = (1..300).map {
+      com.example.data.model.CustomLedgerCategory("CUSTOM_CAT_$it", "Catégorie numéro $it avec un libellé assez long", com.example.data.model.LedgerType.DEPENSE)
+    }
+    val boundedCatsJson = com.example.data.local.AppSettingsJson.encodeCustomCategoriesBounded(manyCats, maxLength = 500)
+    assertTrue(boundedCatsJson.length <= 500)
+    assertTrue(com.example.data.local.AppSettingsJson.decodeCustomCategories(boundedCatsJson).isNotEmpty())
+
+    val titles = listOf("Facture eau", "Ascenseur", "Citerne été")
+    val encodedTitles = com.example.data.local.AppSettingsJson.encodeStringListBounded(titles)
+    assertTrue(com.example.data.local.AppSettingsJson.decodeStringList(encodedTitles) == titles)
+
+    val manyTitles = (1..200).map { "Intitulé de dépense numéro $it" }
+    val boundedTitlesJson = com.example.data.local.AppSettingsJson.encodeStringListBounded(manyTitles, maxLength = 300)
+    assertTrue(boundedTitlesJson.length <= 300)
+    assertTrue(com.example.data.local.AppSettingsJson.decodeStringList(boundedTitlesJson).isNotEmpty())
+  }
 }
 
 

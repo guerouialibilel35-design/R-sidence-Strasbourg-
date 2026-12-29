@@ -67,8 +67,27 @@ test("Owner can create, update and list residents and attachments", async () => 
       deviceLabel: "Syndic",
       recordsCount: 1,
       attachmentsCount: 1,
+      customCategoriesJson: '[{"key":"CUSTOM_JARDIN","label":"Jardinage","type":"DEPENSE"}]',
+      savedLedgerTitlesJson: '["Facture eau","Ascenseur"]',
+      savedExtraTitlesJson: '["Citerne été"]',
       createdAt: created,
       updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      customCategoriesJson: '[]',
+      savedLedgerTitlesJson: '["Nettoyage hall"]',
+      savedExtraTitlesJson: '["Peinture cage A"]',
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      customCategoriesJson: "x".repeat(16001),
+      updatedAt: new Date(Date.now() - 1000),
     })
   );
 

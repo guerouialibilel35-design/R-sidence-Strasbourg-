@@ -96,6 +96,7 @@ fun ResidentDetailScreen(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onRecordPaymentForMonth: (String, Double) -> Unit,
+    onEditPayment: (PaymentEntity) -> Unit = {},
     onDeletePayment: (PaymentEntity) -> Unit,
     onAddAttachments: (List<Uri>) -> Unit,
     onPreviewAttachment: (AttachmentEntity) -> Unit,
@@ -235,7 +236,7 @@ fun ResidentDetailScreen(
                                 Spacer(modifier = Modifier.height(4.dp))
                             }
                             Text(
-                                text = "Entrée : ${r.moveInDate}",
+                                text = "Entrée : ${com.example.util.DateHelper.formatIsoDateFr(r.moveInDate)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -604,13 +605,16 @@ fun ResidentDetailScreen(
                     val isFormerOccupant = payment.payerName.isNotBlank() &&
                         !payerDisplay.equals(r.occupantName().trim(), ignoreCase = true) &&
                         !payerDisplay.equals(r.fullName.trim(), ignoreCase = true)
-                    SyndicCard(modifier = Modifier.fillMaxWidth()) {
+                    SyndicCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onEditPayment(payment) }
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -653,16 +657,35 @@ fun ResidentDetailScreen(
                                     }
                                 }
                             }
-                            Text(
-                                text = Formatters.money(payment.amountPaid, currency),
-                                style = MonoAmountStyle.copy(fontSize = 15.sp),
-                                color = semantic.paid
-                            )
-                            IconButton(
-                                onClick = { onDeletePayment(payment) },
-                                modifier = Modifier.testTag("delete_payment_${payment.syncId}")
-                            ) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Annuler ce paiement", modifier = Modifier.size(18.dp))
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = Formatters.money(payment.amountPaid, currency),
+                                    style = MonoAmountStyle.copy(fontSize = 15.sp),
+                                    color = semantic.paid
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { onEditPayment(payment) },
+                                        modifier = Modifier.testTag("edit_payment_${payment.syncId}")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Edit,
+                                            contentDescription = "Modifier la date et le paiement",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeletePayment(payment) },
+                                        modifier = Modifier.testTag("delete_payment_${payment.syncId}")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Annuler ce paiement",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

@@ -599,11 +599,14 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         amountPaid: Double,
         method: PaymentMethod,
         notes: String,
-        payerName: String = resident.occupantName()
+        payerName: String = resident.occupantName(),
+        paymentDateMillis: Long = System.currentTimeMillis()
     ) {
         viewModelScope.launch {
             val role = uiState.value.settings.userRole
-            val payment = repository.recordPayment(resident, periodMonth, amountPaid, method, role, notes, payerName)
+            val payment = repository.recordPayment(
+                resident, periodMonth, amountPaid, method, role, notes, payerName, paymentDateMillis
+            )
             syncCoordinator.notifyLocalChange()
             maybeAutoCloudBackup()
             _toastMessage.tryEmit("Paiement enregistré · Reçu ${payment.receiptRef}")
@@ -615,7 +618,8 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         allocations: List<Pair<String, Double>>,
         method: PaymentMethod,
         notes: String,
-        payerName: String = resident.occupantName()
+        payerName: String = resident.occupantName(),
+        paymentDateMillis: Long = System.currentTimeMillis()
     ) {
         if (allocations.isEmpty()) return
         viewModelScope.launch {
@@ -627,7 +631,8 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
                 method = method,
                 collectedByRole = role,
                 notes = notes,
-                payerName = payerName
+                payerName = payerName,
+                paymentDateMillis = paymentDateMillis
             )
             if (payments.isNotEmpty()) {
                 syncCoordinator.notifyLocalChange()
@@ -640,6 +645,35 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 _toastMessage.tryEmit(message)
             }
+        }
+    }
+
+    fun updatePayment(
+        existing: PaymentEntity,
+        resident: ResidentEntity,
+        periodMonth: String,
+        amountPaid: Double,
+        method: PaymentMethod,
+        notes: String,
+        payerName: String,
+        paymentDateMillis: Long
+    ) {
+        viewModelScope.launch {
+            val role = uiState.value.settings.userRole
+            repository.updatePayment(
+                existing = existing,
+                resident = resident,
+                periodMonth = periodMonth,
+                amountPaid = amountPaid,
+                method = method,
+                notes = notes,
+                payerName = payerName,
+                paymentDateMillis = paymentDateMillis,
+                originRole = role
+            )
+            syncCoordinator.notifyLocalChange()
+            maybeAutoCloudBackup()
+            _toastMessage.tryEmit("Paiement mis à jour (${Formatters.dateShort(paymentDateMillis)}).")
         }
     }
 
@@ -662,13 +696,14 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         totalTargetAmount: Double,
         perResidentAmount: Double,
         targetScope: String,
-        participantIdsCsv: String
+        participantIdsCsv: String,
+        createdAtMillis: Long? = null
     ) {
         viewModelScope.launch {
             val role = uiState.value.settings.userRole
             repository.saveExtraAssessment(
                 existing, title, category, urgency, description,
-                totalTargetAmount, perResidentAmount, targetScope, participantIdsCsv, role
+                totalTargetAmount, perResidentAmount, targetScope, participantIdsCsv, role, createdAtMillis
             )
             syncCoordinator.notifyLocalChange()
             maybeAutoCloudBackup()
@@ -701,15 +736,42 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         resident: ResidentEntity,
         amountPaid: Double,
         method: PaymentMethod,
-        notes: String
+        notes: String,
+        paymentDateMillis: Long = System.currentTimeMillis()
     ) {
         viewModelScope.launch {
             val contrib = repository.recordExtraContribution(
-                assessment, resident, amountPaid, method, uiState.value.settings.userRole, notes
+                assessment, resident, amountPaid, method, uiState.value.settings.userRole, notes, paymentDateMillis
             )
             syncCoordinator.notifyLocalChange()
             maybeAutoCloudBackup()
             _toastMessage.tryEmit("Participation enregistrée · ${contrib.receiptRef}")
+        }
+    }
+
+    fun updateExtraContribution(
+        existing: ExtraContributionEntity,
+        assessment: ExtraAssessmentEntity,
+        resident: ResidentEntity,
+        amountPaid: Double,
+        method: PaymentMethod,
+        notes: String,
+        paymentDateMillis: Long
+    ) {
+        viewModelScope.launch {
+            repository.updateExtraContribution(
+                existing = existing,
+                assessment = assessment,
+                resident = resident,
+                amountPaid = amountPaid,
+                method = method,
+                notes = notes,
+                paymentDateMillis = paymentDateMillis,
+                originRole = uiState.value.settings.userRole
+            )
+            syncCoordinator.notifyLocalChange()
+            maybeAutoCloudBackup()
+            _toastMessage.tryEmit("Participation mise à jour (${Formatters.dateShort(paymentDateMillis)}).")
         }
     }
 
@@ -727,12 +789,13 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         actualCost: Double,
         method: PaymentMethod,
         supplierRef: String,
-        newAttachmentUris: List<Uri> = emptyList()
+        newAttachmentUris: List<Uri> = emptyList(),
+        invoiceDateMillis: Long? = null
     ) {
         viewModelScope.launch {
             val role = uiState.value.settings.userRole
             val ledgerEntry = repository.recordExtraExpenseInvoice(
-                assessment, actualCost, method, supplierRef, role
+                assessment, actualCost, method, supplierRef, role, invoiceDateMillis
             )
             var attachedCount = 0
             for (uri in newAttachmentUris) {
@@ -792,7 +855,8 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
         amount: Double,
         method: PaymentMethod,
         receiptRef: String,
-        newAttachmentUris: List<Uri> = emptyList()
+        newAttachmentUris: List<Uri> = emptyList(),
+        entryDateMillis: Long? = null
     ) {
         val role = uiState.value.settings.userRole
         if (role != UserRole.SYNDIC) {
@@ -800,7 +864,9 @@ class SyndicViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
-            val saved = repository.saveLedgerEntry(existing, type, category, title, description, amount, method, receiptRef, role)
+            val saved = repository.saveLedgerEntry(
+                existing, type, category, title, description, amount, method, receiptRef, role, entryDateMillis
+            )
             var attachedCount = 0
             for (uri in newAttachmentUris) {
                 val res = AttachmentStorage.importFromUri(

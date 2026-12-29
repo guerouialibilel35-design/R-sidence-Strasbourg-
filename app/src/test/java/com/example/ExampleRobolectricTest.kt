@@ -392,5 +392,83 @@ class ExampleRobolectricTest {
     assertTrue(groupedOptions.copy(includePdfCharts = false).activeCharts.isEmpty())
     assertTrue(groupedOptions.copy(selectedCharts = emptySet()).activeCharts.isEmpty())
   }
+
+  @Test
+  fun `caisse helper filters mensualites and expenses by month or date range and date helper preserves day`() {
+    // 1. Conversion DatePicker UTC <-> local sans décalage de jour
+    val isoOriginal = "2026-04-15"
+    val parsedLocal = com.example.util.DateHelper.parseIsoDateToMillis(isoOriginal)!!
+    val utcPicker = com.example.util.DateHelper.localMillisToUtcPickerMillis(parsedLocal)
+    val roundTripLocal = com.example.util.DateHelper.utcPickerMillisToLocalMillis(utcPicker)
+    assertTrue(com.example.util.DateHelper.millisToIsoDate(roundTripLocal) == isoOriginal)
+
+    // 2. Jeux d'écritures : mensualité, dépense, extra (exclu), autre recette (exclue)
+    val jan15 = com.example.util.DateHelper.parseIsoDateToMillis("2026-01-15")!!
+    val feb10 = com.example.util.DateHelper.parseIsoDateToMillis("2026-02-10")!!
+    val mar05 = com.example.util.DateHelper.parseIsoDateToMillis("2026-03-05")!!
+    val entries = listOf(
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "c1", type = "RECETTE", category = "COTISATION", title = "Mensualité A-101",
+        amount = 100.0, entryDate = jan15
+      ),
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "c2", type = "DEPENSE", category = "EAU", title = "Facture eau",
+        amount = 40.0, entryDate = jan15
+      ),
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "c3", type = "RECETTE", category = "COTISATION_EXTRA", title = "Extra citerne",
+        amount = 75.0, entryDate = feb10
+      ),
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "c4", type = "RECETTE", category = "PARKING", title = "Autre recette",
+        amount = 50.0, entryDate = feb10
+      ),
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "c5", type = "RECETTE", category = "COTISATION", title = "Mensualité A-102",
+        amount = 120.0, entryDate = feb10
+      ),
+      com.example.data.model.LedgerEntryEntity(
+        syncId = "c6", type = "DEPENSE", category = "ELECTRICITE", title = "Facture élec",
+        amount = 55.0, entryDate = mar05
+      )
+    )
+
+    // Tout l'historique : exclut extras et autres recettes
+    val allReport = com.example.util.CaisseHelper.buildCaisseReport(
+      allLedgerEntries = entries,
+      periodMode = com.example.util.CaissePeriodMode.TOUS,
+      selectedMonthKey = "2026-02",
+      startDateMillis = jan15,
+      endDateMillis = mar05,
+      typeFilter = com.example.util.CaisseTypeFilter.TOUT
+    )
+    assertTrue(allReport.totalCount == 4)
+    assertTrue(allReport.totalIncome == 220.0)
+    assertTrue(allReport.totalExpense == 95.0)
+    assertTrue(allReport.netBalance == 125.0)
+    assertTrue(allReport.monthGroups.map { it.monthKey } == listOf("2026-03", "2026-02", "2026-01"))
+
+    // Filtrage par mois précis (Janvier 2026)
+    val janReport = com.example.util.CaisseHelper.buildCaisseReport(
+      allLedgerEntries = entries,
+      periodMode = com.example.util.CaissePeriodMode.PAR_MOIS,
+      selectedMonthKey = "2026-01",
+      startDateMillis = jan15,
+      endDateMillis = mar05,
+      typeFilter = com.example.util.CaisseTypeFilter.TOUT
+    )
+    assertTrue(janReport.monthGroups.size == 1 && janReport.totalIncome == 100.0 && janReport.totalExpense == 40.0)
+
+    // Filtrage entre 2 dates (01 févr. -> 10 mars) + dépenses uniquement
+    val rangeExpReport = com.example.util.CaisseHelper.buildCaisseReport(
+      allLedgerEntries = entries,
+      periodMode = com.example.util.CaissePeriodMode.ENTRE_DATES,
+      selectedMonthKey = "2026-02",
+      startDateMillis = com.example.util.DateHelper.parseIsoDateToMillis("2026-02-01")!!,
+      endDateMillis = com.example.util.DateHelper.parseIsoDateToMillis("2026-03-10")!!,
+      typeFilter = com.example.util.CaisseTypeFilter.DEPENSES
+    )
+    assertTrue(rangeExpReport.totalCount == 1 && rangeExpReport.totalExpense == 55.0 && rangeExpReport.totalIncome == 0.0)
+  }
 }
 

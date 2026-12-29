@@ -221,9 +221,11 @@ class SyndicRepository(private val database: SyndicDatabase) {
         method: PaymentMethod,
         collectedByRole: UserRole,
         notes: String,
-        payerName: String = resident.occupantName()
+        payerName: String = resident.occupantName(),
+        paymentDateMillis: Long = System.currentTimeMillis()
     ): PaymentEntity {
         val now = System.currentTimeMillis()
+        val effectiveDate = paymentDateMillis.takeIf { it > 0L } ?: now
         val paymentId = UUID.randomUUID().toString()
         val receipt = Formatters.buildReceiptRef(periodMonth, resident.apartmentNumber)
         val resolvedPayer = payerName.trim().ifBlank { resident.occupantName() }
@@ -233,7 +235,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
             periodMonth = periodMonth,
             amountPaid = amountPaid.coerceAtLeast(0.0),
             expectedAmount = resident.monthlyFee,
-            paymentDate = now,
+            paymentDate = effectiveDate,
             method = method.name,
             receiptRef = receipt,
             collectedByRole = collectedByRole.name,
@@ -257,7 +259,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
                     if (notes.isNotBlank()) append(" — ${notes.trim()}")
                 },
                 amount = amountPaid.coerceAtLeast(0.0),
-                entryDate = now,
+                entryDate = effectiveDate,
                 method = method.name,
                 receiptRef = receipt,
                 recordedByRole = collectedByRole.name,
@@ -271,6 +273,55 @@ class SyndicRepository(private val database: SyndicDatabase) {
         return payment
     }
 
+    /** Modifie un paiement existant (date, mois, montant, payeur, mode, note) et synchronise son écriture comptable liée. */
+    suspend fun updatePayment(
+        existing: PaymentEntity,
+        resident: ResidentEntity,
+        periodMonth: String,
+        amountPaid: Double,
+        method: PaymentMethod,
+        notes: String,
+        payerName: String,
+        paymentDateMillis: Long,
+        originRole: UserRole
+    ): PaymentEntity {
+        val now = System.currentTimeMillis()
+        val effectiveDate = paymentDateMillis.takeIf { it > 0L } ?: existing.paymentDate
+        val resolvedPayer = payerName.trim().ifBlank { existing.payerName.ifBlank { resident.occupantName() } }
+        val updated = existing.copy(
+            periodMonth = periodMonth,
+            amountPaid = amountPaid.coerceAtLeast(0.0),
+            paymentDate = effectiveDate,
+            method = method.name,
+            notes = notes.trim(),
+            payerName = resolvedPayer,
+            updatedAt = now,
+            originDevice = originRole.name,
+            isPendingSync = true
+        )
+        paymentDao.upsert(updated)
+
+        val linked = ledgerDao.getByLinkedPaymentId(existing.syncId)
+        if (linked != null) {
+            ledgerDao.upsert(
+                linked.copy(
+                    title = "Cotisation ${resident.apartmentNumber} · $resolvedPayer",
+                    description = buildString {
+                        append("Mensualité ${MonthUtils.formatMonthLabel(periodMonth)}")
+                        if (notes.isNotBlank()) append(" — ${notes.trim()}")
+                    },
+                    amount = amountPaid.coerceAtLeast(0.0),
+                    entryDate = effectiveDate,
+                    method = method.name,
+                    updatedAt = now,
+                    originDevice = originRole.name,
+                    isPendingSync = true
+                )
+            )
+        }
+        return updated
+    }
+
     /** Enregistre plusieurs mensualités en une seule validation (un reçu distinct par mois). */
     suspend fun recordMultiplePayments(
         resident: ResidentEntity,
@@ -278,7 +329,8 @@ class SyndicRepository(private val database: SyndicDatabase) {
         method: PaymentMethod,
         collectedByRole: UserRole,
         notes: String,
-        payerName: String = resident.occupantName()
+        payerName: String = resident.occupantName(),
+        paymentDateMillis: Long = System.currentTimeMillis()
     ): List<PaymentEntity> {
         val created = mutableListOf<PaymentEntity>()
         val cleanNotes = notes.trim()
@@ -294,7 +346,8 @@ class SyndicRepository(private val database: SyndicDatabase) {
                     method = method,
                     collectedByRole = collectedByRole,
                     notes = combinedNotes,
-                    payerName = payerName
+                    payerName = payerName,
+                    paymentDateMillis = paymentDateMillis
                 )
             )
         }
@@ -332,9 +385,11 @@ class SyndicRepository(private val database: SyndicDatabase) {
         amount: Double,
         method: PaymentMethod,
         receiptRef: String,
-        recordedByRole: UserRole
+        recordedByRole: UserRole,
+        entryDateMillis: Long? = null
     ): LedgerEntryEntity {
         val now = System.currentTimeMillis()
+        val effectiveDate = entryDateMillis?.takeIf { it > 0L } ?: existing?.entryDate ?: now
         val entry = LedgerEntryEntity(
             syncId = existing?.syncId ?: UUID.randomUUID().toString(),
             type = type.name,
@@ -342,7 +397,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
             title = title.trim(),
             description = description.trim(),
             amount = amount.coerceAtLeast(0.0),
-            entryDate = existing?.entryDate ?: now,
+            entryDate = effectiveDate,
             method = method.name,
             receiptRef = receiptRef.trim(),
             recordedByRole = existing?.recordedByRole ?: recordedByRole.name,
@@ -353,6 +408,35 @@ class SyndicRepository(private val database: SyndicDatabase) {
             isPendingSync = true
         )
         ledgerDao.upsert(entry)
+
+        // Si l'écriture est liée à un paiement ou à une participation extra, synchroniser aussi sa date et son montant.
+        val linkedId = existing?.linkedPaymentSyncId
+        if (!linkedId.isNullOrBlank()) {
+            paymentDao.getById(linkedId)?.let { pay ->
+                paymentDao.upsert(
+                    pay.copy(
+                        amountPaid = amount.coerceAtLeast(0.0),
+                        paymentDate = effectiveDate,
+                        method = method.name,
+                        updatedAt = now,
+                        originDevice = recordedByRole.name,
+                        isPendingSync = true
+                    )
+                )
+            }
+            extraContributionDao.getById(linkedId)?.let { contrib ->
+                extraContributionDao.upsert(
+                    contrib.copy(
+                        amountPaid = amount.coerceAtLeast(0.0),
+                        paymentDate = effectiveDate,
+                        method = method.name,
+                        updatedAt = now,
+                        originDevice = recordedByRole.name,
+                        isPendingSync = true
+                    )
+                )
+            }
+        }
         return entry
     }
 
@@ -379,9 +463,11 @@ class SyndicRepository(private val database: SyndicDatabase) {
         perResidentAmount: Double,
         targetScope: String,
         participantIdsCsv: String,
-        originRole: UserRole
+        originRole: UserRole,
+        createdAtMillis: Long? = null
     ): ExtraAssessmentEntity {
         val now = System.currentTimeMillis()
+        val effectiveDate = createdAtMillis?.takeIf { it > 0L } ?: existing?.createdAt ?: now
         val entity = ExtraAssessmentEntity(
             syncId = existing?.syncId ?: UUID.randomUUID().toString(),
             title = title.trim(),
@@ -393,7 +479,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
             targetScope = targetScope,
             participantIdsCsv = participantIdsCsv,
             expenseRecordedInLedger = existing?.expenseRecordedInLedger ?: false,
-            createdAt = existing?.createdAt ?: now,
+            createdAt = effectiveDate,
             updatedAt = now,
             isDeleted = false,
             originDevice = originRole.name,
@@ -431,9 +517,11 @@ class SyndicRepository(private val database: SyndicDatabase) {
         amountPaid: Double,
         method: PaymentMethod,
         collectedByRole: UserRole,
-        notes: String
+        notes: String,
+        paymentDateMillis: Long = System.currentTimeMillis()
     ): ExtraContributionEntity {
         val now = System.currentTimeMillis()
+        val effectiveDate = paymentDateMillis.takeIf { it > 0L } ?: now
         val id = UUID.randomUUID().toString()
         val receipt = "EXT-${resident.apartmentNumber.replace("-", "")}-${(now % 900 + 100)}"
         val contrib = ExtraContributionEntity(
@@ -441,7 +529,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
             assessmentSyncId = assessment.syncId,
             residentSyncId = resident.syncId,
             amountPaid = amountPaid.coerceAtLeast(0.0),
-            paymentDate = now,
+            paymentDate = effectiveDate,
             method = method.name,
             receiptRef = receipt,
             collectedByRole = collectedByRole.name,
@@ -462,7 +550,7 @@ class SyndicRepository(private val database: SyndicDatabase) {
                 title = "Extra · ${assessment.title} (${resident.apartmentNumber})",
                 description = "${resident.fullName}${if (notes.isNotBlank()) " — ${notes.trim()}" else ""}",
                 amount = amountPaid.coerceAtLeast(0.0),
-                entryDate = now,
+                entryDate = effectiveDate,
                 method = method.name,
                 receiptRef = receipt,
                 recordedByRole = collectedByRole.name,
@@ -474,6 +562,46 @@ class SyndicRepository(private val database: SyndicDatabase) {
             )
         )
         return contrib
+    }
+
+    /** Modifie une participation extra existante (date, montant, mode, note) et synchronise son écriture comptable liée. */
+    suspend fun updateExtraContribution(
+        existing: ExtraContributionEntity,
+        assessment: ExtraAssessmentEntity,
+        resident: ResidentEntity,
+        amountPaid: Double,
+        method: PaymentMethod,
+        notes: String,
+        paymentDateMillis: Long,
+        originRole: UserRole
+    ): ExtraContributionEntity {
+        val now = System.currentTimeMillis()
+        val effectiveDate = paymentDateMillis.takeIf { it > 0L } ?: existing.paymentDate
+        val updated = existing.copy(
+            amountPaid = amountPaid.coerceAtLeast(0.0),
+            paymentDate = effectiveDate,
+            method = method.name,
+            notes = notes.trim(),
+            updatedAt = now,
+            originDevice = originRole.name,
+            isPendingSync = true
+        )
+        extraContributionDao.upsert(updated)
+        ledgerDao.getByLinkedPaymentId(existing.syncId)?.let { linked ->
+            ledgerDao.upsert(
+                linked.copy(
+                    title = "Extra · ${assessment.title} (${resident.apartmentNumber})",
+                    description = "${resident.fullName}${if (notes.isNotBlank()) " — ${notes.trim()}" else ""}",
+                    amount = amountPaid.coerceAtLeast(0.0),
+                    entryDate = effectiveDate,
+                    method = method.name,
+                    updatedAt = now,
+                    originDevice = originRole.name,
+                    isPendingSync = true
+                )
+            )
+        }
+        return updated
     }
 
     suspend fun deleteExtraContribution(contrib: ExtraContributionEntity, originRole: UserRole) {
@@ -503,9 +631,12 @@ class SyndicRepository(private val database: SyndicDatabase) {
         actualCost: Double,
         method: PaymentMethod,
         supplierRef: String,
-        originRole: UserRole
+        originRole: UserRole,
+        invoiceDateMillis: Long? = null
     ): LedgerEntryEntity {
         val now = System.currentTimeMillis()
+        val existingInvoice = ledgerDao.getById("exp-ext-${assessment.syncId}")
+        val effectiveDate = invoiceDateMillis?.takeIf { it > 0L } ?: existingInvoice?.entryDate ?: now
         val cat = ExtraCategory.fromName(assessment.category)
         val entry = LedgerEntryEntity(
             syncId = "exp-ext-${assessment.syncId}",
@@ -514,10 +645,10 @@ class SyndicRepository(private val database: SyndicDatabase) {
             title = "Dépense · ${assessment.title}",
             description = assessment.description.ifBlank { "Dépense hors mensualités (${cat.labelFr})" },
             amount = actualCost.coerceAtLeast(0.0),
-            entryDate = now,
+            entryDate = effectiveDate,
             method = method.name,
             receiptRef = supplierRef.trim(),
-            recordedByRole = originRole.name,
+            recordedByRole = existingInvoice?.recordedByRole ?: originRole.name,
             updatedAt = now,
             isDeleted = false,
             originDevice = originRole.name,

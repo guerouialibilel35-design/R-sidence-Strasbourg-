@@ -345,7 +345,7 @@ fun AccountingScreen(
                     val method = PaymentMethod.fromName(entry.method)
                     SyndicCard(
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = if (isAdmin && entry.linkedPaymentSyncId == null) {
+                        onClick = if (isAdmin) {
                             { onEditEntry(entry) }
                         } else null
                     ) {

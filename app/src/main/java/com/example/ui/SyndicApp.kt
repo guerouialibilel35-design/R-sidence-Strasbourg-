@@ -22,11 +22,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.VolunteerActivism
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.material3.Badge
@@ -53,7 +55,9 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -64,6 +68,7 @@ import androidx.navigation.navArgument
 import com.example.cloud.CloudAuthHelper
 import com.example.data.model.AttachmentEntity
 import com.example.data.model.ExtraAssessmentEntity
+import com.example.data.model.ExtraContributionEntity
 import com.example.data.model.LedgerEntryEntity
 import com.example.data.model.LedgerType
 import com.example.data.model.PaymentEntity
@@ -80,11 +85,13 @@ import com.example.ui.components.AdminPinSetupDialog
 import com.example.ui.components.AdminPinUnlockDialog
 import com.example.ui.components.AttachmentPreviewDialog
 import com.example.ui.components.ConfirmDeleteDialog
+import com.example.ui.components.EditPaymentDialog
 import com.example.ui.components.RecordExtraContributionDialog
 import com.example.ui.components.RecordExtraInvoiceDialog
 import com.example.ui.components.RecordPaymentDialog
 import com.example.ui.screens.AccountingScreen
 import com.example.ui.screens.ArrearsScreen
+import com.example.ui.screens.CaisseScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.ExtraExpensesScreen
 import com.example.ui.screens.ResidentDetailScreen
@@ -100,6 +107,7 @@ private object Routes {
     const val DASHBOARD = "dashboard"
     const val RESIDENTS = "residents"
     const val EXTRAS = "extras"
+    const val CAISSE = "caisse"
     const val ACCOUNTING = "accounting"
     const val SYNC = "sync"
     const val ARREARS = "arrears"
@@ -120,6 +128,7 @@ private val primaryTabs = listOf(
     NavTab(Routes.DASHBOARD, "Tableau", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard),
     NavTab(Routes.RESIDENTS, "Voisins", Icons.Rounded.Groups, Icons.Outlined.Groups),
     NavTab(Routes.EXTRAS, "Extras", Icons.Rounded.VolunteerActivism, Icons.Outlined.VolunteerActivism),
+    NavTab(Routes.CAISSE, "Caisse", Icons.Rounded.PointOfSale, Icons.Outlined.PointOfSale),
     NavTab(Routes.ACCOUNTING, "Compta", Icons.Rounded.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet),
     NavTab(Routes.SYNC, "Sync", Icons.Rounded.Sync, Icons.Outlined.Sync)
 )
@@ -139,10 +148,11 @@ fun SyndicApp(viewModel: SyndicViewModel) {
     var showAddEditResident by remember { mutableStateOf(false) }
     var editingResident by remember { mutableStateOf<ResidentEntity?>(null) }
     var paymentTarget by remember { mutableStateOf<Triple<ResidentEntity, String, Double>?>(null) }
+    var editingPaymentTarget by remember { mutableStateOf<Pair<PaymentEntity, ResidentEntity>?>(null) }
     var showLedgerDialog by remember { mutableStateOf<Pair<LedgerType, LedgerEntryEntity?>?>(null) }
     var showAddExtraDialog by remember { mutableStateOf(false) }
     var editingExtra by remember { mutableStateOf<ExtraAssessmentEntity?>(null) }
-    var extraContribTarget by remember { mutableStateOf<Pair<ExtraAssessmentEntity, ExtraParticipantSummary>?>(null) }
+    var extraContribTarget by remember { mutableStateOf<Triple<ExtraAssessmentEntity, ExtraParticipantSummary, ExtraContributionEntity?>?>(null) }
     var extraInvoiceTarget by remember { mutableStateOf<ExtraAssessmentEntity?>(null) }
     var deletingExtra by remember { mutableStateOf<ExtraAssessmentEntity?>(null) }
     var deletingResident by remember { mutableStateOf<ResidentEntity?>(null) }
@@ -152,6 +162,28 @@ fun SyndicApp(viewModel: SyndicViewModel) {
     var pendingRoleChange by remember { mutableStateOf<UserRole?>(null) }
     var showAdminPinSetup by remember { mutableStateOf(false) }
     var showAccountingExport by remember { mutableStateOf(false) }
+
+    fun handleEditLedgerEntry(entry: LedgerEntryEntity) {
+        val linkedId = entry.linkedPaymentSyncId
+        if (!linkedId.isNullOrBlank()) {
+            val matchedPayment = state.payments.firstOrNull { it.syncId == linkedId }
+            val matchedResident = matchedPayment?.let { p -> state.residents.firstOrNull { it.syncId == p.residentSyncId } }
+            if (matchedPayment != null && matchedResident != null) {
+                editingPaymentTarget = matchedPayment to matchedResident
+                return
+            }
+            for (extraSum in state.extraSummaries) {
+                for (p in extraSum.participants) {
+                    val matchedContrib = p.contributions.firstOrNull { it.syncId == linkedId }
+                    if (matchedContrib != null) {
+                        extraContribTarget = Triple(extraSum.assessment, p, matchedContrib)
+                        return
+                    }
+                }
+            }
+        }
+        showLedgerDialog = LedgerType.fromName(entry.type) to entry
+    }
 
     fun requestRoleChange(targetRole: UserRole) {
         if (targetRole == state.settings.userRole) return
@@ -250,7 +282,15 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                         pendingSync = state.pendingSyncCount
                                     )
                                 },
-                                label = { Text(tab.label, maxLines = 1) },
+                                label = {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 modifier = Modifier.testTag("nav_${tab.route}")
                             )
                         }
@@ -365,7 +405,10 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                     showAddExtraDialog = true
                                 },
                                 onRecordContribution = { assessment, participant ->
-                                    extraContribTarget = assessment to participant
+                                    extraContribTarget = Triple(assessment, participant, null)
+                                },
+                                onEditContribution = { assessment, participant, contrib ->
+                                    extraContribTarget = Triple(assessment, participant, contrib)
                                 },
                                 onSendSmsReminder = { assessment, participant ->
                                     viewModel.sendExtraSmsReminder(context, assessment, participant)
@@ -375,12 +418,19 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                 onDeleteAssessment = { deletingExtra = it }
                             )
 
+                                    Routes.CAISSE -> CaisseScreen(
+                                state = state,
+                                onAddEntry = { type -> showLedgerDialog = type to null },
+                                onEditEntry = ::handleEditLedgerEntry,
+                                onDeleteEntry = { deletingLedger = it }
+                            )
+
                                     Routes.ACCOUNTING -> AccountingScreen(
                                 state = state,
                                 onToggleGroup = viewModel::toggleAccountingGroup,
                                 onSelectAllGroups = viewModel::selectAllAccountingGroups,
                                 onAddEntry = { type -> showLedgerDialog = type to null },
-                                onEditEntry = { entry -> showLedgerDialog = LedgerType.fromName(entry.type) to entry },
+                                onEditEntry = ::handleEditLedgerEntry,
                                 onDeleteEntry = { deletingLedger = it },
                                 onOpenExport = { showAccountingExport = true }
                             )
@@ -484,6 +534,7 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                                     },
                                     onDelete = { deletingResident = summary.resident },
                                     onRecordPaymentForMonth = { mk, amt -> paymentTarget = Triple(summary.resident, mk, amt) },
+                                    onEditPayment = { pay -> editingPaymentTarget = pay to summary.resident },
                                     onDeletePayment = { deletingPayment = it },
                                     onAddAttachments = { uris ->
                                         viewModel.addAttachmentsFromUris("RESIDENT", residentId, uris)
@@ -553,24 +604,29 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                 showAddExtraDialog = false
                 editingExtra = null
             },
-            onSave = { title, cat, urgency, desc, total, perRes, scope, csv ->
-                viewModel.saveExtraAssessment(editingExtra, title, cat, urgency, desc, total, perRes, scope, csv)
+            onSave = { title, cat, urgency, desc, total, perRes, scope, csv, createdAtMillis ->
+                viewModel.saveExtraAssessment(editingExtra, title, cat, urgency, desc, total, perRes, scope, csv, createdAtMillis)
                 showAddExtraDialog = false
                 editingExtra = null
             }
         )
     }
 
-    extraContribTarget?.let { (assessment, participant) ->
+    extraContribTarget?.let { (assessment, participant, existingContrib) ->
         RecordExtraContributionDialog(
             assessmentTitle = assessment.title,
             resident = participant.resident,
             expectedShare = participant.expectedShare,
             remainingAmount = participant.remainingAmount,
             currency = state.settings.currencySymbol,
+            existing = existingContrib,
             onDismiss = { extraContribTarget = null },
-            onConfirm = { amt, method, notes ->
-                viewModel.recordExtraContribution(assessment, participant.resident, amt, method, notes)
+            onConfirm = { amt, method, notes, paymentDateMillis ->
+                if (existingContrib == null) {
+                    viewModel.recordExtraContribution(assessment, participant.resident, amt, method, notes, paymentDateMillis)
+                } else {
+                    viewModel.updateExtraContribution(existingContrib, assessment, participant.resident, amt, method, notes, paymentDateMillis)
+                }
                 extraContribTarget = null
             }
         )
@@ -590,8 +646,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
             onDeleteExistingAttachment = { viewModel.deleteAttachment(it) },
             onPreviewAttachment = { previewAttachment = it },
             onDismiss = { extraInvoiceTarget = null },
-            onConfirm = { cost, method, ref, newUris ->
-                viewModel.recordExtraExpenseInvoice(assessment, cost, method, ref, newUris)
+            onConfirm = { cost, method, ref, newUris, invoiceDateMillis ->
+                viewModel.recordExtraExpenseInvoice(assessment, cost, method, ref, newUris, invoiceDateMillis)
                 extraInvoiceTarget = null
             }
         )
@@ -608,9 +664,22 @@ fun SyndicApp(viewModel: SyndicViewModel) {
             currency = state.settings.currencySymbol,
             existingPayments = resExistingPayments,
             onDismiss = { paymentTarget = null },
-            onConfirm = { allocations, method, notes, payerName ->
-                viewModel.recordMultiplePayments(resident, allocations, method, notes, payerName)
+            onConfirm = { allocations, method, notes, payerName, paymentDateMillis ->
+                viewModel.recordMultiplePayments(resident, allocations, method, notes, payerName, paymentDateMillis)
                 paymentTarget = null
+            }
+        )
+    }
+
+    editingPaymentTarget?.let { (payment, resident) ->
+        EditPaymentDialog(
+            payment = payment,
+            resident = resident,
+            currency = state.settings.currencySymbol,
+            onDismiss = { editingPaymentTarget = null },
+            onSave = { periodMonth, amt, method, notes, payerName, paymentDateMillis ->
+                viewModel.updatePayment(payment, resident, periodMonth, amt, method, notes, payerName, paymentDateMillis)
+                editingPaymentTarget = null
             }
         )
     }
@@ -627,8 +696,8 @@ fun SyndicApp(viewModel: SyndicViewModel) {
             onDeleteExistingAttachment = { viewModel.deleteAttachment(it) },
             onPreviewAttachment = { previewAttachment = it },
             onDismiss = { showLedgerDialog = null },
-            onSave = { type, category, title, desc, amt, method, ref, newUris ->
-                viewModel.saveLedgerEntry(existing, type, category, title, desc, amt, method, ref, newUris)
+            onSave = { type, category, title, desc, amt, method, ref, newUris, entryDateMillis ->
+                viewModel.saveLedgerEntry(existing, type, category, title, desc, amt, method, ref, newUris, entryDateMillis)
                 showLedgerDialog = null
             }
         )

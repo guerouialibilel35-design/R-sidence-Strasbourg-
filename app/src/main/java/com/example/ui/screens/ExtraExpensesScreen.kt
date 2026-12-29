@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ExtraAssessmentEntity
 import com.example.data.model.ExtraCategory
+import com.example.data.model.ExtraContributionEntity
 import com.example.data.model.ExtraUrgency
 import com.example.data.model.MonthStatus
 import com.example.data.repository.ExtraAssessmentSummary
@@ -85,6 +86,7 @@ fun ExtraExpensesScreen(
     onAddAssessment: () -> Unit,
     onEditAssessment: (ExtraAssessmentEntity) -> Unit,
     onRecordContribution: (ExtraAssessmentEntity, ExtraParticipantSummary) -> Unit,
+    onEditContribution: (ExtraAssessmentEntity, ExtraParticipantSummary, ExtraContributionEntity) -> Unit = { _, _, _ -> },
     onSendSmsReminder: (ExtraAssessmentEntity, ExtraParticipantSummary) -> Unit,
     onRecordInvoice: (ExtraAssessmentEntity) -> Unit,
     onToggleUrgency: (ExtraAssessmentEntity, ExtraUrgency) -> Unit,
@@ -258,6 +260,7 @@ fun ExtraExpensesScreen(
                         },
                         onEdit = { onEditAssessment(summary.assessment) },
                         onRecordContribution = { p -> onRecordContribution(summary.assessment, p) },
+                        onEditContribution = { p, c -> onEditContribution(summary.assessment, p, c) },
                         onSendSmsReminder = { p -> onSendSmsReminder(summary.assessment, p) },
                         onRecordInvoice = { onRecordInvoice(summary.assessment) },
                         onToggleUrgency = { u -> onToggleUrgency(summary.assessment, u) },
@@ -294,6 +297,7 @@ private fun ExtraAssessmentCard(
     onToggleExpand: () -> Unit,
     onEdit: () -> Unit,
     onRecordContribution: (ExtraParticipantSummary) -> Unit,
+    onEditContribution: (ExtraParticipantSummary, ExtraContributionEntity) -> Unit,
     onSendSmsReminder: (ExtraParticipantSummary) -> Unit,
     onRecordInvoice: () -> Unit,
     onToggleUrgency: (ExtraUrgency) -> Unit,
@@ -342,6 +346,11 @@ private fun ExtraAssessmentCard(
                         text = a.title,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = Formatters.dateShort(a.createdAt),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (a.description.isNotBlank()) {
                         Text(
@@ -552,6 +561,35 @@ private fun ExtraAssessmentCard(
                                         Icon(Icons.Rounded.AddCard, contentDescription = null, modifier = Modifier.size(14.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text("Payer", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                            if (participant.contributions.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    participant.contributions.forEach { contrib ->
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { onEditContribution(participant, contrib) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Rounded.Edit,
+                                                    contentDescription = "Modifier la date du versement",
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            },
+                                            label = {
+                                                Text(
+                                                    "${Formatters.dateShort(contrib.paymentDate)} · ${Formatters.money(contrib.amountPaid, currency)}",
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        )
                                     }
                                 }
                             }

@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.AttachmentEntity
 import com.example.data.model.ExtraAssessmentEntity
 import com.example.data.model.ExtraCategory
+import com.example.data.model.ExtraContributionEntity
 import com.example.data.model.ExtraUrgency
 import com.example.data.model.LedgerCategory
 import com.example.data.model.LedgerEntryEntity
@@ -80,6 +81,7 @@ import com.example.data.model.ResidentType
 import com.example.data.model.hasTenant
 import com.example.data.model.occupantName
 import com.example.util.AttachmentStorage
+import com.example.util.DateHelper
 import com.example.util.Formatters
 import com.example.util.MonthUtils
 import com.example.util.TenantHistoryHelper
@@ -298,12 +300,12 @@ fun AddEditResidentDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = moveInDate,
-                    onValueChange = { moveInDate = it },
-                    label = { Text("Date d'entrée") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                DateFieldRow(
+                    label = "Date d'entrée",
+                    dateMillis = DateHelper.parseIsoDateToMillis(moveInDate) ?: System.currentTimeMillis(),
+                    onDateSelected = { picked -> moveInDate = DateHelper.millisToIsoDate(picked) },
+                    pickerTitle = "Choisir la date d'entrée",
+                    testTag = "resident_move_in_date_picker"
                 )
                 OutlinedTextField(
                     value = notes,
@@ -391,7 +393,8 @@ fun AddExtraAssessmentDialog(
         totalTargetAmount: Double,
         perResidentAmount: Double,
         targetScope: String,
-        participantIdsCsv: String
+        participantIdsCsv: String,
+        createdAtMillis: Long
     ) -> Unit
 ) {
     var category by remember(existing) {
@@ -424,6 +427,9 @@ fun AddExtraAssessmentDialog(
         mutableStateOf(existing?.perResidentAmount?.let(::formatEditableAmount) ?: "")
     }
     var budgetAnchor by remember(existing) { mutableStateOf(ExtraBudgetAnchor.TOTAL) }
+    var extraDateMillis by remember(existing) {
+        mutableStateOf(existing?.createdAt ?: System.currentTimeMillis())
+    }
     var showError by remember { mutableStateOf(false) }
 
     val activeParticipants = remember(targetScope, selectedIds.size, residents) {
@@ -644,6 +650,13 @@ fun AddExtraAssessmentDialog(
                         }
                     }
                 }
+                DateFieldRow(
+                    label = "Date de la collecte",
+                    dateMillis = extraDateMillis,
+                    onDateSelected = { extraDateMillis = it },
+                    pickerTitle = "Date de la collecte",
+                    testTag = "extra_date_picker"
+                )
                 OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
@@ -660,7 +673,7 @@ fun AddExtraAssessmentDialog(
                         showError = true
                     } else {
                         val csv = if (targetScope == "TOUS") "" else activeParticipants.joinToString(",") { it.syncId }
-                        onSave(title, category, urgency, description, resolvedTotal, resolvedPerRes, targetScope, csv)
+                        onSave(title, category, urgency, description, resolvedTotal, resolvedPerRes, targetScope, csv, extraDateMillis)
                     }
                 },
                 modifier = Modifier.testTag("save_extra_button")
@@ -679,23 +692,32 @@ fun RecordExtraContributionDialog(
     expectedShare: Double,
     remainingAmount: Double,
     currency: String,
+    existing: ExtraContributionEntity? = null,
     onDismiss: () -> Unit,
-    onConfirm: (amount: Double, method: PaymentMethod, notes: String) -> Unit
+    onConfirm: (amount: Double, method: PaymentMethod, notes: String, paymentDateMillis: Long) -> Unit
 ) {
-    var amountText by remember {
+    var amountText by remember(existing) {
         mutableStateOf(
-            (if (remainingAmount > 0.01) remainingAmount else expectedShare)
+            (existing?.amountPaid ?: if (remainingAmount > 0.01) remainingAmount else expectedShare)
                 .toString().removeSuffix(".0")
         )
     }
-    var method by remember { mutableStateOf(PaymentMethod.ESPECES) }
-    var notes by remember { mutableStateOf("") }
+    var method by remember(existing) {
+        mutableStateOf(existing?.let { PaymentMethod.fromName(it.method) } ?: PaymentMethod.ESPECES)
+    }
+    var notes by remember(existing) { mutableStateOf(existing?.notes ?: "") }
+    var paymentDateMillis by remember(existing) {
+        mutableStateOf(existing?.paymentDate ?: System.currentTimeMillis())
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
-                Text("Encaisser · Hors mensualité", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = if (existing == null) "Encaisser · Hors mensualité" else "Modifier la participation",
+                    style = MaterialTheme.typography.titleLarge
+                )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     "$assessmentTitle — ${resident.apartmentNumber} · ${resident.fullName}",
@@ -705,7 +727,10 @@ fun RecordExtraContributionDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it.replace(',', '.') },
@@ -714,6 +739,13 @@ fun RecordExtraContributionDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("extra_pay_amount_input")
+                )
+                DateFieldRow(
+                    label = "Date du versement",
+                    dateMillis = paymentDateMillis,
+                    onDateSelected = { paymentDateMillis = it },
+                    pickerTitle = "Date du versement",
+                    testTag = "extra_pay_date_picker"
                 )
                 Text("Mode de paiement", style = MaterialTheme.typography.labelLarge)
                 Row(
@@ -737,10 +769,10 @@ fun RecordExtraContributionDialog(
             Button(
                 onClick = {
                     val amt = amountText.toDoubleOrNull() ?: 0.0
-                    if (amt > 0.0) onConfirm(amt, method, notes)
+                    if (amt > 0.0) onConfirm(amt, method, notes, paymentDateMillis)
                 },
                 modifier = Modifier.testTag("confirm_extra_pay_button")
-            ) { Text("Valider") }
+            ) { Text(if (existing == null) "Valider" else "Enregistrer") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
     )
@@ -755,7 +787,7 @@ fun RecordExtraInvoiceDialog(
     onDeleteExistingAttachment: (AttachmentEntity) -> Unit = {},
     onPreviewAttachment: (AttachmentEntity) -> Unit = {},
     onDismiss: () -> Unit,
-    onConfirm: (actualCost: Double, method: PaymentMethod, supplierRef: String, newAttachmentUris: List<Uri>) -> Unit
+    onConfirm: (actualCost: Double, method: PaymentMethod, supplierRef: String, newAttachmentUris: List<Uri>, invoiceDateMillis: Long) -> Unit
 ) {
     var costText by remember {
         mutableStateOf(
@@ -767,6 +799,9 @@ fun RecordExtraInvoiceDialog(
         mutableStateOf(existingLedgerEntry?.let { PaymentMethod.fromName(it.method) } ?: PaymentMethod.ESPECES)
     }
     var supplierRef by remember { mutableStateOf(existingLedgerEntry?.receiptRef ?: "") }
+    var invoiceDateMillis by remember(existingLedgerEntry) {
+        mutableStateOf(existingLedgerEntry?.entryDate ?: System.currentTimeMillis())
+    }
     val pendingUris = remember { mutableStateListOf<Uri>() }
 
     AlertDialog(
@@ -796,6 +831,13 @@ fun RecordExtraInvoiceDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("extra_invoice_cost_input")
+                )
+                DateFieldRow(
+                    label = "Date de la facture",
+                    dateMillis = invoiceDateMillis,
+                    onDateSelected = { invoiceDateMillis = it },
+                    pickerTitle = "Date de la facture",
+                    testTag = "extra_invoice_date_picker"
                 )
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -830,7 +872,7 @@ fun RecordExtraInvoiceDialog(
             Button(
                 onClick = {
                     val cost = costText.toDoubleOrNull() ?: 0.0
-                    if (cost > 0.0) onConfirm(cost, method, supplierRef, pendingUris.toList())
+                    if (cost > 0.0) onConfirm(cost, method, supplierRef, pendingUris.toList(), invoiceDateMillis)
                 },
                 modifier = Modifier.testTag("confirm_extra_invoice_button")
             ) {
@@ -849,7 +891,7 @@ fun RecordPaymentDialog(
     currency: String,
     existingPayments: List<PaymentEntity> = emptyList(),
     onDismiss: () -> Unit,
-    onConfirm: (allocations: List<Pair<String, Double>>, method: PaymentMethod, notes: String, payerName: String) -> Unit
+    onConfirm: (allocations: List<Pair<String, Double>>, method: PaymentMethod, notes: String, payerName: String, paymentDateMillis: Long) -> Unit
 ) {
     val currentMonth = MonthUtils.currentMonthKey()
     var displayYear by remember(initialMonthKey) {
@@ -909,6 +951,7 @@ fun RecordPaymentDialog(
     var method by remember { mutableStateOf(PaymentMethod.ESPECES) }
     var payerName by remember(resident.syncId) { mutableStateOf(resident.occupantName()) }
     var notes by remember { mutableStateOf("") }
+    var paymentDateMillis by remember { mutableStateOf(System.currentTimeMillis()) }
 
     val totalAmount = amountText.toDoubleOrNull() ?: 0.0
     val remainingMap = remember(sortedSelected, paidByMonth, resident.monthlyFee) {
@@ -1218,6 +1261,14 @@ fun RecordPaymentDialog(
                         FilterChip(selected = method == m, onClick = { method = m }, label = { Text(m.labelFr) })
                     }
                 }
+                DateFieldRow(
+                    label = "Date du paiement",
+                    dateMillis = paymentDateMillis,
+                    onDateSelected = { paymentDateMillis = it },
+                    pickerTitle = "Date du paiement",
+                    supportingText = "Cette date sera enregistrée dans la Caisse, la Comptabilité et le reçu.",
+                    testTag = "payment_date_picker"
+                )
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
@@ -1233,7 +1284,7 @@ fun RecordPaymentDialog(
                 onClick = {
                     if (previewAllocations.isNotEmpty()) {
                         val resolvedPayer = payerName.trim().ifBlank { resident.occupantName() }
-                        onConfirm(previewAllocations, method, notes, resolvedPayer)
+                        onConfirm(previewAllocations, method, notes, resolvedPayer, paymentDateMillis)
                     }
                 },
                 modifier = Modifier.testTag("confirm_payment_button")
@@ -1265,7 +1316,8 @@ fun AddEditLedgerDialog(
         amount: Double,
         method: PaymentMethod,
         receiptRef: String,
-        newAttachmentUris: List<Uri>
+        newAttachmentUris: List<Uri>,
+        entryDateMillis: Long
     ) -> Unit
 ) {
     var type by remember { mutableStateOf(existing?.let { LedgerType.fromName(it.type) } ?: initialType) }
@@ -1281,6 +1333,7 @@ fun AddEditLedgerDialog(
     var amountText by remember { mutableStateOf(existing?.amount?.toString()?.removeSuffix(".0") ?: "") }
     var method by remember { mutableStateOf(existing?.let { PaymentMethod.fromName(it.method) } ?: PaymentMethod.VIREMENT) }
     var receiptRef by remember { mutableStateOf(existing?.receiptRef ?: "") }
+    var entryDateMillis by remember(existing) { mutableStateOf(existing?.entryDate ?: System.currentTimeMillis()) }
     var showError by remember { mutableStateOf(false) }
 
     val pendingUris = remember { mutableStateListOf<Uri>() }
@@ -1334,6 +1387,13 @@ fun AddEditLedgerDialog(
                     isError = showError && (amountText.toDoubleOrNull() ?: 0.0) <= 0.0,
                     modifier = Modifier.fillMaxWidth().testTag("ledger_amount_input")
                 )
+                DateFieldRow(
+                    label = "Date de l'opération",
+                    dateMillis = entryDateMillis,
+                    onDateSelected = { entryDateMillis = it },
+                    pickerTitle = "Date de l'opération",
+                    testTag = "ledger_date_picker"
+                )
                 Text("Mode de règlement", style = MaterialTheme.typography.labelLarge)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1377,7 +1437,7 @@ fun AddEditLedgerDialog(
                 onClick = {
                     val amt = amountText.toDoubleOrNull() ?: 0.0
                     if (title.isBlank() || amt <= 0.0) showError = true
-                    else onSave(type, category, title, description, amt, method, receiptRef, pendingUris.toList())
+                    else onSave(type, category, title, description, amt, method, receiptRef, pendingUris.toList(), entryDateMillis)
                 },
                 modifier = Modifier.testTag("save_ledger_button")
             ) { Text("Enregistrer") }
@@ -1505,4 +1565,150 @@ private fun DocumentAttachmentPickerSection(
         )
     }
 }
+
+@Composable
+fun EditPaymentDialog(
+    payment: PaymentEntity,
+    resident: ResidentEntity,
+    currency: String,
+    onDismiss: () -> Unit,
+    onSave: (
+        periodMonth: String,
+        amountPaid: Double,
+        method: PaymentMethod,
+        notes: String,
+        payerName: String,
+        paymentDateMillis: Long
+    ) -> Unit
+) {
+    var periodMonth by remember(payment.syncId) { mutableStateOf(payment.periodMonth) }
+    var amountText by remember(payment.syncId) {
+        mutableStateOf(formatEditableAmount(payment.amountPaid))
+    }
+    var method by remember(payment.syncId) {
+        mutableStateOf(PaymentMethod.fromName(payment.method))
+    }
+    var payerName by remember(payment.syncId) {
+        mutableStateOf(payment.payerName.ifBlank { resident.occupantName() })
+    }
+    var notes by remember(payment.syncId) { mutableStateOf(payment.notes) }
+    var paymentDateMillis by remember(payment.syncId) { mutableStateOf(payment.paymentDate) }
+    var showError by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text("Modifier le paiement", style = MaterialTheme.typography.titleLarge)
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${resident.apartmentNumber} · Reçu ${payment.receiptRef}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                DateFieldRow(
+                    label = "Date du paiement",
+                    dateMillis = paymentDateMillis,
+                    onDateSelected = { paymentDateMillis = it },
+                    pickerTitle = "Modifier la date du paiement",
+                    supportingText = "La date sera aussi mise à jour dans la Caisse et la Comptabilité.",
+                    testTag = "edit_payment_date_picker"
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Mois concerné",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { periodMonth = MonthUtils.offsetMonth(periodMonth, -1) },
+                            modifier = Modifier.testTag("edit_payment_prev_month")
+                        ) {
+                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Mois précédent")
+                        }
+                        Text(
+                            text = MonthUtils.formatMonthLabel(periodMonth),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                        IconButton(
+                            onClick = { periodMonth = MonthUtils.offsetMonth(periodMonth, 1) },
+                            modifier = Modifier.testTag("edit_payment_next_month")
+                        ) {
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = "Mois suivant")
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = payerName,
+                    onValueChange = { payerName = it },
+                    label = { Text("Payé par") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("edit_payment_payer_input")
+                )
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it.replace(',', '.'); showError = false },
+                    label = { Text("Montant encaissé ($currency)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    isError = showError && (amountText.toDoubleOrNull() ?: 0.0) <= 0.0,
+                    modifier = Modifier.fillMaxWidth().testTag("edit_payment_amount_input")
+                )
+                Text("Mode de paiement", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PaymentMethod.entries.forEach { m ->
+                        FilterChip(selected = method == m, onClick = { method = m }, label = { Text(m.labelFr) })
+                    }
+                }
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Note / Référence (optionnel)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val amt = amountText.toDoubleOrNull() ?: 0.0
+                    if (amt <= 0.0) {
+                        showError = true
+                    } else {
+                        onSave(
+                            periodMonth,
+                            amt,
+                            method,
+                            notes,
+                            payerName.trim().ifBlank { resident.occupantName() },
+                            paymentDateMillis
+                        )
+                    }
+                },
+                modifier = Modifier.testTag("save_edit_payment_button")
+            ) {
+                Text("Enregistrer")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
+    )
+}
+
 

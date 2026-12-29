@@ -122,4 +122,122 @@ object MonthUtils {
         val (_, month) = parseMonthKey(monthKey)
         return frenchMonthsShort[month - 1]
     }
+
+    fun monthKeyFromMillis(millis: Long): String {
+        val cal = Calendar.getInstance().apply { timeInMillis = millis }
+        return String.format(Locale.US, "%04d-%02d", cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
+    }
 }
+
+object DateHelper {
+    private val utcTz = java.util.TimeZone.getTimeZone("UTC")
+    private val isoFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+
+    /** Convertit un timestamp local en minuit UTC correspondant pour Material 3 DatePicker (évite le décalage de jour). */
+    fun localMillisToUtcPickerMillis(localMillis: Long): Long {
+        val localCal = Calendar.getInstance().apply { timeInMillis = localMillis }
+        val utcCal = Calendar.getInstance(utcTz).apply {
+            clear()
+            set(
+                localCal.get(Calendar.YEAR),
+                localCal.get(Calendar.MONTH),
+                localCal.get(Calendar.DAY_OF_MONTH),
+                0, 0, 0
+            )
+            set(Calendar.MILLISECOND, 0)
+        }
+        return utcCal.timeInMillis
+    }
+
+    /** Convertit la sélection UTC de Material 3 DatePicker vers la date locale en préservant l'heure existante (ou 12:00). */
+    fun utcPickerMillisToLocalMillis(utcMillis: Long, preserveTimeFrom: Long? = null): Long {
+        val utcCal = Calendar.getInstance(utcTz).apply { timeInMillis = utcMillis }
+        val timeCal = preserveTimeFrom?.let { Calendar.getInstance().apply { timeInMillis = it } }
+        val localCal = Calendar.getInstance().apply {
+            clear()
+            set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
+            set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
+            set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+            set(Calendar.HOUR_OF_DAY, timeCal?.get(Calendar.HOUR_OF_DAY) ?: 12)
+            set(Calendar.MINUTE, timeCal?.get(Calendar.MINUTE) ?: 0)
+            set(Calendar.SECOND, timeCal?.get(Calendar.SECOND) ?: 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return localCal.timeInMillis
+    }
+
+    fun startOfDayMillis(millis: Long): Long {
+        return Calendar.getInstance().apply {
+            timeInMillis = millis
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+
+    fun endOfDayMillis(millis: Long): Long {
+        return Calendar.getInstance().apply {
+            timeInMillis = millis
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
+        }.timeInMillis
+    }
+
+    fun startOfMonthMillis(monthKey: String): Long {
+        val (year, month) = MonthUtils.parseMonthKey(monthKey)
+        return Calendar.getInstance().apply {
+            clear()
+            set(Calendar.YEAR, year)
+            set(Calendar.MONTH, month - 1)
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+
+    fun endOfMonthMillis(monthKey: String): Long {
+        val (year, month) = MonthUtils.parseMonthKey(monthKey)
+        return Calendar.getInstance().apply {
+            clear()
+            set(Calendar.YEAR, year)
+            set(Calendar.MONTH, month - 1)
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
+        }.timeInMillis
+    }
+
+    fun parseIsoDateToMillis(isoDate: String): Long? {
+        return runCatching {
+            val cleaned = isoDate.trim()
+            if (cleaned.length < 10) return null
+            val parsed = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }.parse(cleaned.take(10))
+            parsed?.time
+        }.getOrNull()
+    }
+
+    fun millisToIsoDate(millis: Long): String {
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(millis))
+    }
+
+    fun formatIsoDateFr(isoDate: String): String {
+        val ms = parseIsoDateToMillis(isoDate) ?: return isoDate
+        return Formatters.dateShort(ms)
+    }
+
+    fun offsetDaysMillis(baseMillis: Long, deltaDays: Int): Long {
+        return Calendar.getInstance().apply {
+            timeInMillis = baseMillis
+            add(Calendar.DAY_OF_YEAR, deltaDays)
+        }.timeInMillis
+    }
+}
+

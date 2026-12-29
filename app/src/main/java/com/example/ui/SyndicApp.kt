@@ -419,7 +419,10 @@ fun SyndicApp(viewModel: SyndicViewModel) {
                             )
 
                                     Routes.CAISSE -> CaisseScreen(
-                                state = state,
+                                ledgerEntries = state.ledgerEntries,
+                                attachments = state.attachments,
+                                currency = state.settings.currencySymbol,
+                                isAdmin = state.settings.userRole == UserRole.SYNDIC,
                                 onAddEntry = { type -> showLedgerDialog = type to null },
                                 onEditEntry = ::handleEditLedgerEntry,
                                 onDeleteEntry = { deletingLedger = it }

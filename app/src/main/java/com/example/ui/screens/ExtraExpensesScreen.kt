@@ -506,90 +506,93 @@ private fun ExtraAssessmentCard(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .background(color),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = Formatters.initials(participant.resident.fullName),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = Color.White
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "${participant.resident.apartmentNumber} · ${participant.resident.fullName}",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${Formatters.money(participant.paidAmount, currency)} / ${Formatters.money(participant.expectedShare, currency)}",
-                                        style = MonoBadgeStyle.copy(fontSize = 10.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (participant.status == MonthStatus.PAYE) {
-                                    StatusPill(status = MonthStatus.PAYE)
-                                } else {
-                                    IconButton(
-                                        onClick = { onSendSmsReminder(participant) },
-                                        modifier = Modifier.testTag("extra_sms_${participant.resident.apartmentNumber.lowercase()}")
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Sms,
-                                            contentDescription = "Rappel SMS",
-                                            modifier = Modifier.size(18.dp),
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    Button(
-                                        onClick = { onRecordContribution(participant) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                        modifier = Modifier.testTag("extra_pay_${participant.resident.apartmentNumber.lowercase()}")
-                                    ) {
-                                        Icon(Icons.Rounded.AddCard, contentDescription = null, modifier = Modifier.size(14.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Payer", style = MaterialTheme.typography.labelMedium)
-                                    }
-                                }
-                            }
-                            if (participant.contributions.isNotEmpty()) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    participant.contributions.forEach { contrib ->
-                                        FilterChip(
-                                            selected = false,
-                                            onClick = { onEditContribution(participant, contrib) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Rounded.Edit,
-                                                    contentDescription = "Modifier la date du versement",
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            },
-                                            label = {
-                                                Text(
-                                                    "${Formatters.dateShort(contrib.paymentDate)} · ${Formatters.money(contrib.amountPaid, currency)}",
-                                                    style = MaterialTheme.typography.labelSmall
-                                                )
-                                            }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(color),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = Formatters.initials(participant.resident.fullName),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White
                                         )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${participant.resident.apartmentNumber} · ${participant.resident.fullName}",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${Formatters.money(participant.paidAmount, currency)} / ${Formatters.money(participant.expectedShare, currency)}",
+                                            style = MonoBadgeStyle.copy(fontSize = 10.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (participant.status == MonthStatus.PAYE) {
+                                        StatusPill(status = MonthStatus.PAYE)
+                                    } else {
+                                        IconButton(
+                                            onClick = { onSendSmsReminder(participant) },
+                                            modifier = Modifier.testTag("extra_sms_${participant.resident.apartmentNumber.lowercase()}")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Sms,
+                                                contentDescription = "Rappel SMS",
+                                                modifier = Modifier.size(18.dp),
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        Button(
+                                            onClick = { onRecordContribution(participant) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier.testTag("extra_pay_${participant.resident.apartmentNumber.lowercase()}")
+                                        ) {
+                                            Icon(Icons.Rounded.AddCard, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Payer", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                                if (participant.contributions.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(start = 10.dp, end = 10.dp, bottom = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        participant.contributions.forEach { contrib ->
+                                            FilterChip(
+                                                selected = false,
+                                                onClick = { onEditContribution(participant, contrib) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Rounded.Edit,
+                                                        contentDescription = "Modifier la date du versement",
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                },
+                                                label = {
+                                                    Text(
+                                                        "${Formatters.dateShort(contrib.paymentDate)} · ${Formatters.money(contrib.amountPaid, currency)}",
+                                                        style = MaterialTheme.typography.labelSmall
+                                                    )
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
